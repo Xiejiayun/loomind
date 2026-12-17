@@ -2,16 +2,19 @@ import { createRemoteJWKSet, errors, jwtVerify, SignJWT } from "jose";
 import { LOGIN_ACTION, SESSION_TTL_SECONDS as sessionTtl, type AuthUser, type LoginChallenge, type Session } from "../src/auth/shared.js";
 import { handleAi } from "./ai.js";
 import { handleAiChat } from "./ai-chat.js";
+import { handleDeleteAccount } from "./account.js";
 import { handleMindmapActivity, handleWorkspaceActivity } from "./activity.js";
 import { handleAssetProxy } from "./asset-proxy.js";
 import { handleAgentApi } from "./agent-api.js";
 import { handleApiTokens } from "./api-tokens.js";
+import { handleBilling, handleStripeWebhook } from "./billing.js";
 import { handleCollab } from "./collab.js";
 import { attachSessionBookmark, createRequestDbScope } from "./db-session.js";
 import { handleDraft, handleMilestone, handleRestore, handleRevisions, handleTrash } from "./drafts.js";
 import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
 import { handleBacklinks, handleKnowledgeSearch } from "./knowledge.js";
 import { runMaintenance } from "./maintenance.js";
+import { handleMcpHttp } from "./mcp-http.js";
 import { handleMindmapDirectory, handleNotifications, handleWorkspaceDirectory } from "./notifications.js";
 import { handleAccountEntitlements } from "./plans.js";
 import { copyPublicMap, managePublicLink, previewPublicDisclosure, readPublicMap } from "./public-links.js";
@@ -99,6 +102,8 @@ async function verifyGoogle(env: Env, credential: string, nonce: string): Promis
 async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?: ExecutionContext) {
   const url = new URL(request.url);
   const path = url.pathname;
+  if (path === "/api/mcp") return handleMcpHttp(request, env, ctx);
+  if (path === "/api/webhooks/stripe") return handleStripeWebhook(request, env);
   if (path.startsWith("/api/v1/")) return handleAgentApi(request, env, path, ctx);
   if (path.startsWith("/api/public-maps/")) {
     const rest = path.slice("/api/public-maps/".length);
@@ -121,6 +126,27 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   if (path === "/api/account/entitlements") {
     const session = await readCookie(request, env, sessionCookie);
     return handleAccountEntitlements(request, env, session?.sub);
+  }
+  if (path === "/api/account") {
+    const session = await readCookie(request, env, sessionCookie);
+    return handleDeleteAccount(
+      request,
+      env,
+      session?.sub,
+      typeof session?.email === "string" ? session.email : undefined,
+      [cookie(sessionCookie), cookie(challengeCookie)],
+      ctx,
+    );
+  }
+  if (path === "/api/billing/checkout" || path === "/api/billing/portal") {
+    const session = await readCookie(request, env, sessionCookie);
+    return handleBilling(
+      request,
+      env,
+      session?.sub,
+      typeof session?.email === "string" ? session.email : undefined,
+      path,
+    );
   }
   if (path === "/api/knowledge/search") {
     const session = await readCookie(request, env, sessionCookie);
@@ -190,7 +216,7 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   }
   if (path === "/api/shares" || path.startsWith("/api/shares/")) {
     const session = await readCookie(request, env, sessionCookie);
-    return handleShare(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, path);
+    return handleShare(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, path, ctx);
   }
   if (path === "/api/invites/inbox" || path.startsWith("/api/invites/inbox/")) {
     const session = await readCookie(request, env, sessionCookie);

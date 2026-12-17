@@ -1,6 +1,8 @@
 import { MAP_ID } from "../src/drafts/shared.js";
 import { recordActivity } from "./activity.js";
 import type { DbClient } from "./db-session.js";
+import { isInviteEmailConfigured, sendDirectInviteEmail, type InviteEmailDeliveryStatus } from "./email.js";
+import { resolveRequestLocale } from "./error-i18n.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { database, workspaceRole } from "./permissions.js";
 
@@ -114,6 +116,7 @@ export async function handleShare(
   subject: string | undefined,
   inviterEmail: string | undefined,
   path: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
   if (!subject) throw new HttpError(401, "请先登录后管理分享。");
   const db = database(env);
@@ -182,8 +185,31 @@ export async function handleShare(
       resourceId, inviteeEmail,
     ).first<{ id: string }>();
 
+    const dispatchEmail = async (): Promise<InviteEmailDeliveryStatus> => {
+      if (!isInviteEmailConfigured(env)) return "in_app_only";
+      const emailInput = {
+        toEmail: inviteeEmail,
+        inviterEmail: normalizedInviter,
+        resourceType: type,
+        resourceName: perm.name,
+        role: input.role as ShareRole,
+        origin: env.AUTH_ORIGIN,
+        locale: resolveRequestLocale(request),
+      };
+      if (ctx) {
+        ctx.waitUntil(sendDirectInviteEmail(env, emailInput).catch(() => false));
+        return "queued";
+      }
+      const sent = await sendDirectInviteEmail(env, emailInput);
+      return sent ? "sent" : "in_app_only";
+    };
+
     if (updated) {
-      return json({ id: updated.id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString() }, 200);
+      const emailDelivery = await dispatchEmail();
+      return json(
+        { id: updated.id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString(), emailDelivery },
+        200,
+      );
     }
 
     const id = crypto.randomUUID();
@@ -210,17 +236,20 @@ export async function handleShare(
     ).first<{ id: string }>();
 
     if (inserted) {
-      await recordActivity(db, {
-        workspaceId: type === "workspace" ? resourceId : null,
-        mindmapId: type === "mindmap" ? resourceId : null,
-        actorSub: subject,
-        actorEmail: normalizedInviter,
-        action: "member_invited",
-        targetName: inviteeEmail,
-        detail: { role: input.role, resourceType: type },
-      });
+      const [, emailDelivery] = await Promise.all([
+        recordActivity(db, {
+          workspaceId: type === "workspace" ? resourceId : null,
+          mindmapId: type === "mindmap" ? resourceId : null,
+          actorSub: subject,
+          actorEmail: normalizedInviter,
+          action: "member_invited",
+          targetName: inviteeEmail,
+          detail: { role: input.role, resourceType: type },
+        }),
+        dispatchEmail(),
+      ]);
       return json(
-        { id: inserted.id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString() },
+        { id: inserted.id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString(), emailDelivery },
         inserted.id === id ? 201 : 200,
       );
     }

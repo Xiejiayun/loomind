@@ -110,6 +110,7 @@ interface EditorWorkspaceProps {
   pilotJournal: DecisionPilotJournal;
   pilotError: string;
   onDecisionTaskEvent: (event: DecisionTaskEvent) => void;
+  onOpenPlanDialog?: () => void;
 }
 
 export function EditorWorkspace(props: EditorWorkspaceProps) {
@@ -169,9 +170,10 @@ function EditableEditor({
   pilotJournal,
   pilotError,
   onDecisionTaskEvent,
+  onOpenPlanDialog,
 }: EditorWorkspaceProps) {
   const { t, locale } = useI18n();
-  const proAiRuntime = useWebAiRuntime("pro", undefined, owner);
+  const proAiRuntime = useWebAiRuntime("pro", onOpenPlanDialog, owner);
   const [initial, setInitial] = useState<{ adapter: SyncAdapter; key: number }>();
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [loroReady, setLoroReady] = useState<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }>(
@@ -1103,6 +1105,7 @@ function ViewerEditor({
   pilotJournal: DecisionPilotJournal;
   pilotError: string;
   onDecisionTaskEvent: (event: DecisionTaskEvent) => void;
+  onOpenPlanDialog?: () => void;
 }) {
   const { t } = useI18n();
   const [historyTitle, setHistoryTitle] = useState<string | null>(null);

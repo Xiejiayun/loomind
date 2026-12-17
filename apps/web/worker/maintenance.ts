@@ -157,6 +157,11 @@ export async function runMaintenance(
   } catch {
     // Tolerate fixtures running pre-0030 schema.
   }
+  try {
+    await db.prepare("DELETE FROM billing_webhook_events WHERE expires_ms <= ?").bind(nowMs).run();
+  } catch {
+    // Tolerate fixtures running pre-0034 schema.
+  }
 
   const orphans = await pruneOrphanContentBlobs(env, db, { minAgeMs: 5 * 60 * 1000, limit: 200 });
   report.deletedOrphanD1Blobs = orphans.deletedD1;

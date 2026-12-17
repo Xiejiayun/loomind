@@ -1542,9 +1542,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
         const errCode = err instanceof AiClientError ? err.code : undefined;
         const isRateLimited = errCode === "RATE_LIMITED";
         const showUpgrade =
-          aiRuntime?.tier === "free" &&
-          Boolean(aiRuntime.onUpgradeToPro) &&
-          isRateLimited;
+          Boolean(aiRuntime?.onUpgradeToPro) &&
+          (isRateLimited || errCode === "AUTH_REQUIRED");
         if (
           aiRuntime?.onRefreshConfig &&
           (isRateLimited ||

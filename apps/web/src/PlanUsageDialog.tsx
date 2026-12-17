@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Crown, Gauge, X } from "lucide-react";
+import { Check, Crown, ExternalLink, Gauge, Sparkles, X } from "lucide-react";
+import { getIntlLocale } from "@mindmap/core";
 import { getLocale } from "@mindmap/core/i18n";
 import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { useI18n } from "./i18n.js";
@@ -7,6 +8,13 @@ import { useI18n } from "./i18n.js";
 interface EntitlementsData {
   planTier: "free" | "pro" | "team";
   status: string;
+  billing?: {
+    configured: boolean;
+    proAvailable: boolean;
+    teamAvailable: boolean;
+    hasBillingCustomer: boolean;
+    currentPeriodEnd: string | null;
+  };
   usage: {
     mapCount: number;
     trashedCount: number;
@@ -26,11 +34,12 @@ interface EntitlementsData {
 }
 
 export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const p = t.planDialog;
   const dialog = useRef<HTMLDialogElement>(null);
   const [data, setData] = useState<EntitlementsData | null>(null);
   const [error, setError] = useState("");
+  const [billingBusy, setBillingBusy] = useState<"pro" | "team" | "portal" | null>(null);
 
   useEffect(() => {
     const node = dialog.current;
@@ -42,6 +51,7 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
     const controller = new AbortController();
     let active = true;
     setError("");
+    setBillingBusy(null);
     void fetch("/api/account/entitlements", {
       credentials: "same-origin",
       cache: "no-store",
@@ -60,7 +70,41 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
     return () => { active = false; controller.abort(); };
   }, [open]);
 
+  async function startBillingFlow(action: "pro" | "team" | "portal") {
+    if (billingBusy) return;
+    setBillingBusy(action);
+    setError("");
+    try {
+      const endpoint = action === "portal" ? "/api/billing/portal" : "/api/billing/checkout";
+      const returnPath = typeof location !== "undefined" ? `${location.pathname}${location.search}` : "/app";
+      const payload = action === "portal" ? { returnPath } : { tier: action, returnPath };
+      const res = await fetch(endpoint, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Loomind-Locale": getLocale(),
+          ...dbBookmarkHeaders(),
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15_000),
+      });
+      captureDbBookmark(res);
+      const json = await res.json().catch(() => ({})) as { url?: string; error?: string };
+      if (!res.ok || !json.url) {
+        throw new Error(json.error || p.billingError);
+      }
+      location.assign(json.url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : p.billingError);
+      setBillingBusy(null);
+    }
+  }
+
   const aiPct = data ? Math.min(100, Math.round((data.usage.aiUsedToday / Math.max(1, data.usage.aiDailyLimit)) * 100)) : 0;
+  const periodEndFormatted = data?.billing?.currentPeriodEnd
+    ? new Date(data.billing.currentPeriodEnd).toLocaleDateString(getIntlLocale(locale))
+    : null;
 
   return (
     <dialog ref={dialog} className="lm-modal lm-account-detail" aria-labelledby="lm-plan-title" onClose={onClose} style={{ maxWidth: 620 }}>
@@ -85,12 +129,52 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
             <p className="lm-muted">{p.loading}</p>
           ) : data && (
             <div style={{ display: "grid", gap: 14 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px", borderRadius: 12, border: "1px solid var(--lm-border-strong)", background: "var(--lm-bg-elevated)" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Crown size={16} />
-                  <strong>{p.currentPlan}{data.planTier.toUpperCase()}</strong>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "12px 14px", borderRadius: 12, border: "1px solid var(--lm-border-strong)", background: "var(--lm-bg-elevated)" }}>
+                <div style={{ display: "grid", gap: 2 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <Crown size={16} />
+                    <strong>{p.currentPlan}{data.planTier.toUpperCase()}</strong>
+                    <span style={{ fontSize: 11, opacity: 0.75 }}>· {data.status}</span>
+                  </div>
+                  {periodEndFormatted && (
+                    <span style={{ fontSize: 11, opacity: 0.7 }}>{p.renewsOn(periodEndFormatted)}</span>
+                  )}
                 </div>
-                <span style={{ fontSize: 11, opacity: 0.75 }}>{data.status}</span>
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {data.planTier === "free" && data.billing?.proAvailable && (
+                    <button
+                      type="button"
+                      className="lm-primary-button"
+                      disabled={billingBusy !== null}
+                      onClick={() => void startBillingFlow("pro")}
+                    >
+                      <Sparkles size={13} />
+                      {billingBusy === "pro" ? p.openingCheckout : p.upgradeProBtn}
+                    </button>
+                  )}
+                  {(data.planTier === "free" || data.planTier === "pro") && data.billing?.teamAvailable && (
+                    <button
+                      type="button"
+                      className={data.planTier === "free" && data.billing?.proAvailable ? "lm-secondary-button" : "lm-primary-button"}
+                      disabled={billingBusy !== null}
+                      onClick={() => void startBillingFlow("team")}
+                    >
+                      {billingBusy === "team" ? p.openingCheckout : p.upgradeTeamBtn}
+                    </button>
+                  )}
+                  {data.billing?.hasBillingCustomer && (
+                    <button
+                      type="button"
+                      className="lm-secondary-button"
+                      disabled={billingBusy !== null}
+                      onClick={() => void startBillingFlow("portal")}
+                    >
+                      <ExternalLink size={13} />
+                      {billingBusy === "portal" ? p.openingPortal : p.manageBillingBtn}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div style={{ padding: 12, borderRadius: 12, border: "1px solid var(--lm-border-subtle)", background: "var(--lm-bg-elevated)" }}>

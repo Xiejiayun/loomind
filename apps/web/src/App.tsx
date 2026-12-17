@@ -16,6 +16,8 @@ const loadWorkspaceApp = () => import("./WorkspaceApp.js");
 const LoginForm = lazyWithChunkRecovery(() => import("./auth/LoginForm.js").then(({ LoginForm }) => ({ default: LoginForm })));
 const WorkspaceApp = lazyWithChunkRecovery(() => loadWorkspaceApp().then(({ WorkspaceApp }) => ({ default: WorkspaceApp })));
 const PublicViewer = lazyWithChunkRecovery(() => import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })));
+const SandboxApp = lazyWithChunkRecovery(() => import("./SandboxApp.js").then(({ SandboxApp }) => ({ default: SandboxApp })));
+const LegalPage = lazyWithChunkRecovery(() => import("./LegalPage.js").then(({ LegalPage }) => ({ default: LegalPage })));
 type LandingShowcaseModule = typeof import("./LandingShowcase.js");
 let cachedShowcaseModule: LandingShowcaseModule | null = null;
 const loadLandingShowcase = () => import("./LandingShowcase.js");
@@ -164,6 +166,31 @@ function SessionRoutes({ route, theme, toggle, preference, setPreference }: { ro
 
   const notice = sessionError && <div className="lm-session-notice" role="alert">{sessionError} <button type="button" onClick={() => void refresh()}>{t.common.retry}</button></div>;
   if (isLegacyTry) return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.loadingApp}</div>;
+  if (route.pathname === "/sandbox" || route.pathname === "/sandbox/") {
+    return (
+      <div className="lm-theme lm-public-map" data-theme={theme}>
+        {notice}
+        <Suspense fallback={<div className="lm-loading">{t.common.loadingApp}</div>}>
+          <SandboxApp theme={theme} toggleTheme={toggle} signedIn={Boolean(session?.user)} />
+        </Suspense>
+      </div>
+    );
+  }
+  if (route.pathname === "/terms" || route.pathname === "/privacy") {
+    return (
+      <div className="lm-theme" data-theme={theme}>
+        {notice}
+        <Suspense fallback={<div className="lm-loading">{t.common.loadingApp}</div>}>
+          <LegalPage
+            kind={route.pathname === "/terms" ? "terms" : "privacy"}
+            signedIn={Boolean(session?.user)}
+            theme={theme}
+            toggle={toggle}
+          />
+        </Suspense>
+      </div>
+    );
+  }
   if (route.pathname === "/" && !session?.user) return <div className="lm-theme" data-theme={theme}>{notice}<Landing theme={theme} toggle={toggle}/></div>;
   if (!session) return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.loadingApp}</div>;
   if (route.pathname === "/invite" || route.pathname.startsWith("/invite/")) {
@@ -238,6 +265,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
         <p className="lm-hero-subtitle">{t.landing.heroSubtitle}</p>
         <div className="lm-hero-actions">
           <AppLink href="/app" className="lm-primary-button">{t.landing.workspaceCta} <ArrowRight size={14}/></AppLink>
+          <AppLink href="/sandbox" className="lm-secondary-button">{t.landing.sandboxCta}</AppLink>
           <a href="#features" className="lm-secondary-button">{t.landing.heroSecondaryCta} <ArrowDown size={14}/></a>
         </div>
       </section>
@@ -280,8 +308,19 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
           <h2>{t.landing.closingTitle}</h2>
           <p className="lm-closing-sub">{t.landing.closingSub}</p>
         </div>
-        <AppLink href="/app" className="lm-primary-button">{t.landing.workspaceCta} <ArrowRight size={15}/></AppLink>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+          <AppLink href="/sandbox" className="lm-secondary-button">{t.landing.sandboxCta}</AppLink>
+          <AppLink href="/app" className="lm-primary-button">{t.landing.workspaceCta} <ArrowRight size={15}/></AppLink>
+        </div>
       </section>
+      <footer className="lm-container" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "24px 0 40px", fontSize: 12, opacity: 0.72, borderTop: "1px solid var(--lm-border-subtle)" }}>
+        <span>© {new Date().getFullYear()} Loomind</span>
+        <div style={{ display: "flex", gap: 16 }}>
+          <AppLink href="/sandbox">{t.landing.sandboxCta}</AppLink>
+          <AppLink href="/terms">{t.legal.termsLink}</AppLink>
+          <AppLink href="/privacy">{t.legal.privacyLink}</AppLink>
+        </div>
+      </footer>
     </main>
   </div>;
 }
@@ -301,6 +340,17 @@ function LoginPage({ theme, toggle, next, changeSession }: { theme: UiTheme; tog
       <Suspense fallback={<p className="lm-muted">{t.common.loadingApp}</p>}>
         <LoginForm theme={theme} onSessionChange={changeSession} onSuccess={() => navigate(next, true)}/>
       </Suspense>
+      <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--lm-border-subtle)", display: "grid", gap: 8, fontSize: 12, textAlign: "center" }}>
+        <AppLink href="/sandbox" className="lm-text-button" style={{ justifyContent: "center" }}>
+          {t.landing.sandboxCta} <ArrowRight size={12}/>
+        </AppLink>
+        <p className="lm-muted" style={{ margin: 0, fontSize: 11 }}>
+          {t.legal.loginAgreementPrefix}{" "}
+          <AppLink href="/terms" style={{ textDecoration: "underline" }}>{t.legal.termsLink}</AppLink>
+          {" · "}
+          <AppLink href="/privacy" style={{ textDecoration: "underline" }}>{t.legal.privacyLink}</AppLink>
+        </p>
+      </div>
     </div></main>
   </div>;
 }
