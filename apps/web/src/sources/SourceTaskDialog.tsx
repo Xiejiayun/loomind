@@ -73,7 +73,7 @@ export function SourceTaskDialog({ mapId, onSubmit, onClose, children }: {
       <label htmlFor={questionId}>{t.sources.question}</label>
       <textarea id={questionId} value={prompt} maxLength={2_000} disabled={busy}
         onChange={(event) => setPrompt(event.target.value)} placeholder={t.sources.question} required/>
-      <NamedSourcePanel drafts={drafts} onChange={setDrafts} onPendingChange={setPendingFiles} mode={mode} onModeChange={setMode} disabled={busy}/>
+      <NamedSourcePanel drafts={drafts} onChange={setDrafts} onPendingChange={setPendingFiles} mode={mode} onModeChange={setMode} query={prompt} disabled={busy}/>
       {children}
       {error && <p className="lm-form-error" role="alert">{error}</p>}
       <div className="lm-modal-actions">

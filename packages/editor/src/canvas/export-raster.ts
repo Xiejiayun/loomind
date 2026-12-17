@@ -16,11 +16,18 @@ export class PngExportLimitError extends Error {
 }
 
 export interface PngExportOptions {
-  scale?: 1 | 2 | 3;
+  scale?: number;
   transparentBg?: boolean;
   filename?: string;
+  /** When true, automatically steps down `scale` to fit `MAX_PNG_PIXELS` / `MAX_PNG_DIMENSION` instead of throwing. */
+  allowScaleFallback?: boolean;
   /** Optional same-origin proxy URL builder for CORS-blocked external HTTPS images (e.g. `/api/assets/proxy?url=...`). */
   assetProxyUrlBuilder?: (externalUrl: string) => string;
+}
+
+export interface PngExportOutcome {
+  appliedScale: number;
+  autoScaled: boolean;
 }
 
 async function loadExternalImageForCanvas(
@@ -87,8 +94,8 @@ export async function exportToPngFile(
   doc: MindmapDocument,
   layout: MindmapLayoutResult,
   opts?: PngExportOptions,
-): Promise<void> {
-  const scale = opts?.scale ?? 2;
+): Promise<PngExportOutcome | void> {
+  const requestedScale = opts?.scale ?? 2;
   const externalPlacements: SvgExternalImagePlacement[] = [];
   const svgStr = serializeToSvg(doc, {
     layout,
@@ -106,11 +113,35 @@ export async function exportToPngFile(
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     throw new Error("Cannot export a PNG with invalid dimensions");
   }
-  const pixelWidth = Math.ceil(width * scale), pixelHeight = Math.ceil(height * scale);
-  if (!Number.isFinite(pixelWidth * pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0
-    || pixelWidth > MAX_PNG_DIMENSION || pixelHeight > MAX_PNG_DIMENSION || pixelWidth * pixelHeight > MAX_PNG_PIXELS) {
-    throw new PngExportLimitError();
+  const fitsBudget = (s: number) => {
+    const pw = Math.ceil(width * s);
+    const ph = Math.ceil(height * s);
+    return (
+      Number.isFinite(pw * ph) &&
+      pw > 0 &&
+      ph > 0 &&
+      pw <= MAX_PNG_DIMENSION &&
+      ph <= MAX_PNG_DIMENSION &&
+      pw * ph <= MAX_PNG_PIXELS
+    );
+  };
+
+  let scale = requestedScale;
+  if (!fitsBudget(scale)) {
+    if (!opts?.allowScaleFallback) {
+      throw new PngExportLimitError();
+    }
+    const maxByDim = Math.min(MAX_PNG_DIMENSION / width, MAX_PNG_DIMENSION / height);
+    const maxByArea = Math.sqrt(MAX_PNG_PIXELS / (width * height));
+    const safeContinuous = Math.floor(Math.min(maxByDim, maxByArea) * 100) / 100;
+    const candidates = [2, 1.5, 1, safeContinuous].filter((c) => c < requestedScale && c >= 0.2);
+    const matched = candidates.find((c) => fitsBudget(c));
+    if (!matched) {
+      throw new PngExportLimitError();
+    }
+    scale = matched;
   }
+  const pixelWidth = Math.ceil(width * scale), pixelHeight = Math.ceil(height * scale);
 
   const defaultProxyBuilder =
     opts?.assetProxyUrlBuilder ??
@@ -155,6 +186,9 @@ export async function exportToPngFile(
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!blob) throw new Error("Could not encode the PNG image");
     downloadBlob(blob, opts?.filename ?? `mindmap-${scale}x.png`);
+    if (opts?.allowScaleFallback) {
+      return { appliedScale: scale, autoScaled: scale !== requestedScale };
+    }
   } finally {
     img.onload = null;
     img.onerror = null;

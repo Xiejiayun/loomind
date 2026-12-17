@@ -77,6 +77,9 @@ export const overrides: DeepPartial<EditorMessages> = {
     linkClear: "Удалить ссылку",
     noteSave: "Сохранить заметку",
     noteClear: "Удалить заметку",
+    noteTabWrite: "Редактор",
+    noteTabPreview: "Просмотр",
+    notePreviewEmpty: "Пока нет текста для предпросмотра…",
     equationSave: "Сохранить формулу",
     equationClear: "Удалить формулу",
     connectCancel: "Отмена (Esc)",
@@ -140,6 +143,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     legacyOfficeUnsupported: (ext, modernExt) =>
       `Устаревший бинарный формат (${ext}) не поддерживается. Сначала сохраните файл как ${modernExt} в Office или LibreOffice.`,
     confirmImport: "Подтвердить и импортировать",
+    appendSheetsBtn: (count) => `Добавить листом (${count})`,
     preservedLabel: "Сохранено: ",
     officeSummary: (format, units, passages, kb) =>
       `${format.toUpperCase()} разобран · ${units} раздел(ов)/слайдов/листов · ${passages} фрагментов · ~${kb} КБ JSON`,

@@ -1440,4 +1440,58 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(fetchedBodies.some((b) => Array.isArray(b.tools) && b.tools.some((t) => t.type === "web_search_preview"))).toBe(true);
     expect(fetchedBodies.some((b) => b.model === "grok-4.7")).toBe(false);
   });
+
+  it("streams completed ops progressively before the final op finishes without duplicating commands", async () => {
+    const env = {
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "pro-key",
+      PRO_LLM_MODEL: "gpt-6.2-sol",
+    } as unknown as Env;
+
+    const firstOp = { kind: "setTitle", targetTopicId: "root", title: "Incremental Root" };
+    const secondOp = { kind: "addChildren", targetTopicId: "root", items: [{ title: "Branch A" }] };
+    const secondJson = JSON.stringify(secondOp);
+    const splitAt = Math.floor(secondJson.length / 2);
+    const chunk1 = `{"message":"Working on updates","ops":[${JSON.stringify(firstOp)},${secondJson.slice(0, splitAt)}`;
+    const chunk2 = `${secondJson.slice(splitAt)}],"summary":"Updated 2 items"}`;
+
+    vi.stubGlobal("fetch", async () => {
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: chunk1 })}\n\n`),
+          );
+          await new Promise((r) => setTimeout(r, 130));
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: chunk2 })}\n\ndata: [DONE]\n\n`),
+          );
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+    });
+
+    const emitted: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream(
+      env,
+      {
+        tier: "pro",
+        intent: "expand",
+        prompt: "Update and expand",
+        targetTopicId: "root",
+        locale: "en",
+        searchResults: [],
+      },
+      (event, data) => emitted.push({ event, data }),
+      new AbortController().signal,
+    );
+
+    const commandEvents = emitted.filter((e) => e.event === "commands");
+    expect(commandEvents).toHaveLength(2);
+    expect((commandEvents[0].data as { ops: unknown[] }).ops).toEqual([firstOp]);
+    expect((commandEvents[1].data as { ops: unknown[] }).ops).toEqual([secondOp]);
+    const doneEvent = emitted.find((e) => e.event === "done");
+    expect(doneEvent?.data).toMatchObject({ appliedCount: 2, summary: "Updated 2 items" });
+  });
 });

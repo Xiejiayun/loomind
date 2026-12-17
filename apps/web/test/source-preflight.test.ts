@@ -2,11 +2,41 @@ import { MAX_OFFICE_ZIP_BYTES } from "@mindmap/core";
 import { describe, expect, it, vi } from "vitest";
 import { getWebMessages } from "../src/i18n.js";
 import {
-  buildSourceTaskSession, createNamedSource, MAX_SOURCE_CHARS, parseNamedSourceFile, selectBalancedPassages, sourcePassages,
+  appendNamedSourceFile, buildSourceTaskSession, createNamedSource, MAX_SOURCE_CHARS, parseNamedSourceFile,
+  selectBalancedPassages, selectRelevantPassages, sourcePassages,
   splitSourceText, updateNamedSourceText, type NamedSourceDraft,
 } from "../src/sources/preflight.js";
+import { MAX_PDF_SOURCE_BYTES, parsePdfSourceBytes } from "../src/sources/pdf-source.js";
 
 const draft = (text: string, name = "Interview"): NamedSourceDraft => ({ ...createNamedSource(), name, text, selected: [0] });
+
+function buildTwoPagePdfBytes(page1Text: string, page2Text: string): Uint8Array<ArrayBuffer> {
+  const esc = (s: string) => s.replace(/([\\()])/g, "\\$1");
+  const stream1 = `BT /F1 12 Tf 40 740 Td (${esc(page1Text)}) Tj ET`;
+  const stream2 = `BT /F1 12 Tf 40 740 Td (${esc(page2Text)}) Tj ET`;
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n",
+    "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n",
+    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    `6 0 obj\n<< /Length ${stream1.length} >>\nstream\n${stream1}\nendstream\nendobj\n`,
+    `7 0 obj\n<< /Length ${stream2.length} >>\nstream\n${stream2}\nendstream\nendobj\n`,
+  ];
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(out.length);
+    out += obj;
+  }
+  const xrefOffset = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < offsets.length; i += 1) {
+    out += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return new TextEncoder().encode(out);
+}
 
 describe("named-source preflight", () => {
   it.each(["txt", "md", "srt", "vtt"])("checks every normalized character of .%s before creating evidence", async (ext) => {
@@ -94,5 +124,63 @@ describe("named-source preflight", () => {
     await expect(buildSourceTaskSession([material], "Question", "map", "sources_only")).rejects.toThrow("SOURCE_SELECTION_INVALID");
     await expect(buildSourceTaskSession([draft("One")], "x".repeat(2_001), "map", "sources_only")).rejects.toThrow("SOURCE_QUESTION_REQUIRED");
     expect(material.selected).toEqual([99]);
+  });
+
+  it("extracts client-side PDF passages with exact p.N locators and rejects oversized or invalid PDFs", async () => {
+    const oversizedPdf = new File([], "oversized.pdf");
+    Object.defineProperty(oversizedPdf, "size", { value: MAX_PDF_SOURCE_BYTES + 1 });
+    const readBuf = vi.spyOn(oversizedPdf, "arrayBuffer");
+    await expect(parseNamedSourceFile(oversizedPdf, [])).rejects.toThrow(getWebMessages().sources.tooLarge);
+    expect(readBuf).not.toHaveBeenCalled();
+
+    await expect(parsePdfSourceBytes(new TextEncoder().encode("not a pdf"))).rejects.toThrow(
+      getWebMessages().sources.pdfInvalidOrEncrypted,
+    );
+
+    const pdfBytes = buildTwoPagePdfBytes(
+      "Executive Summary: Baseline retention is 42% in Q1.",
+      "Deep Appendix: Enterprise SLA latency cap is 35ms p99 with $0.18/GB egress.",
+    );
+
+    const parsedDraft = await parseNamedSourceFile(
+      new File([pdfBytes], "Architecture-Report.pdf", { type: "application/pdf" }),
+      [],
+    );
+    expect(parsedDraft.sourceFormat).toBe("pdf");
+    const passages = sourcePassages(parsedDraft);
+    expect(passages.length).toBeGreaterThanOrEqual(2);
+    expect(passages[0]).toMatchObject({ sourceKind: "pdf", locator: expect.stringMatching(/^p\.1/) });
+    expect(passages[0].quote).toContain("Baseline retention is 42%");
+    expect(passages.at(-1)).toMatchObject({ sourceKind: "pdf", locator: expect.stringMatching(/^p\.2/) });
+    expect(passages.at(-1)?.quote).toContain("Enterprise SLA latency cap is 35ms p99");
+
+    const session = await buildSourceTaskSession([parsedDraft], "What is the SLA latency cap?", "map-pdf", "sources_only");
+    expect(session.sourcePassages.every((p) => p.sourceKind === "pdf")).toBe(true);
+  });
+
+  it("ranks deep-document passages by BM25 + CJK 2-gram relevance while preserving multi-source coverage", () => {
+    const paragraphs = Array.from({ length: 80 }, (_, idx) => {
+      if (idx === 68) {
+        return "定价模型核心结论：企业版席位费为每月 29 美元，包含私有部署与单点登录 SSO。";
+      }
+      if (idx === 72) {
+        return "SLA Latency Benchmark: Tail p99 latency drops to 14ms after incremental layout caching.";
+      }
+      return `Background section ${idx + 1}: routine operational status update and general onboarding checklist.`;
+    });
+    const longDoc = { ...draft(paragraphs.join("\n\n"), "80-Page-Spec"), selected: [0] };
+    const shortCounter = { ...draft("Competitor Note: Rival charges $49/seat without SSO.", "Competitor-Brief"), selected: [0] };
+
+    // Bilingual query targeting deep paragraphs #69 & #73 (far beyond index 23!)
+    const ranked = selectRelevantPassages([longDoc, shortCounter], "企业版席位定价与 p99 latency benchmark");
+    const totalSelected = ranked.reduce((sum, s) => sum + s.selected.length, 0);
+    expect(totalSelected).toBe(24);
+    expect(ranked[1].selected).toEqual([0]); // Short source guaranteed at least 1 passage
+    expect(ranked[0].selected).toContain(68);
+    expect(ranked[0].selected).toContain(72);
+
+    // Uploading a long source when a prompt is already typed auto-selects relevant passages
+    const appended = appendNamedSourceFile([shortCounter], longDoc, "企业版席位定价 SSO");
+    expect(appended[1].selected).toContain(68);
   });
 });

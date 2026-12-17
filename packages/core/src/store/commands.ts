@@ -91,7 +91,7 @@ export type MindmapCommand =
   | { type: "relationship/upsert"; sheetId: string; relationship: MindmapRelationship }
   | { type: "relationship/remove"; sheetId: string; relationshipId: string }
   // 4. Canvas / Theme / Multi-sheet
-  | { type: "sheet/add"; sheet: MindmapSheet }
+  | { type: "sheet/add"; sheet: MindmapSheet; assets?: Record<string, InlineAsset> }
   | { type: "sheet/switch"; sheetId: string }
   | { type: "sheet/rename"; sheetId: string; title: string }
   | { type: "sheet/remove"; sheetId: string }

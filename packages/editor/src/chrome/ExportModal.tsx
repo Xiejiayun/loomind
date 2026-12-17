@@ -28,6 +28,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
   const { status, imageTooLarge, format, runExport } = useExportAction();
   const [previewFormat, setPreviewFormat] = useState<ExportFormat>("pdf");
   const [pptxWarning, setPptxWarning] = useState<PitchExportReadinessSummary | null>(null);
+  const [pngScaleNotice, setPngScaleNotice] = useState<{ actual: string; requested: number } | null>(null);
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const baseName = sheet.title.replace(/[\\/:*?"<>|]/g, "_") || "mindmap";
@@ -94,7 +95,13 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           label={t.exportModal.png1xLabel}
           desc={t.exportModal.png1xDesc}
           onPreview={() => setPreviewFormat("png")}
-          onClick={() => void runExport(() => exportToPngFile(doc, layout, { scale: 1, filename: `${baseName}@1x.png` }))}
+          onClick={() => {
+            setPngScaleNotice(null);
+            void runExport(async () => {
+              const res = await exportToPngFile(doc, layout, { scale: 1, allowScaleFallback: true, filename: `${baseName}@1x.png` });
+              if (res?.autoScaled) setPngScaleNotice({ actual: String(res.appliedScale), requested: 1 });
+            });
+          }}
         />
         <ExportBtn
           badge="PNG 2×"
@@ -102,7 +109,13 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           label={t.exportModal.png2xLabel}
           desc={t.exportModal.png2xDesc}
           onPreview={() => setPreviewFormat("png")}
-          onClick={() => void runExport(() => exportToPngFile(doc, layout, { scale: 2, filename: `${baseName}@2x.png` }))}
+          onClick={() => {
+            setPngScaleNotice(null);
+            void runExport(async () => {
+              const res = await exportToPngFile(doc, layout, { scale: 2, allowScaleFallback: true, filename: `${baseName}@2x.png` });
+              if (res?.autoScaled) setPngScaleNotice({ actual: String(res.appliedScale), requested: 2 });
+            });
+          }}
         />
         <ExportBtn
           badge="PNG 3×"
@@ -110,13 +123,18 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           label={t.exportModal.png3xLabel}
           desc={t.exportModal.png3xDesc}
           onPreview={() => setPreviewFormat("png")}
-          onClick={() =>
-            void runExport(() => exportToPngFile(doc, layout, {
-              scale: 3,
-              transparentBg: true,
-              filename: `${baseName}@3x-transparent.png`,
-            }))
-          }
+          onClick={() => {
+            setPngScaleNotice(null);
+            void runExport(async () => {
+              const res = await exportToPngFile(doc, layout, {
+                scale: 3,
+                transparentBg: true,
+                allowScaleFallback: true,
+                filename: `${baseName}@3x-transparent.png`,
+              });
+              if (res?.autoScaled) setPngScaleNotice({ actual: String(res.appliedScale), requested: 3 });
+            });
+          }}
         />
         <ExportBtn
           badge="SVG"
@@ -288,7 +306,13 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
         </div>
       )}
       {status === "exporting" && <p role="status" className="mt-3 text-sm text-[var(--lm-text-secondary)]">{t.exportModal.exporting}</p>}
-      {status === "success" && <p role="status" className="mt-3 text-sm text-[var(--lm-text-secondary)]">{t.exportModal.downloadStarted}</p>}
+      {status === "success" && (
+        <p role="status" className="mt-3 text-sm text-[var(--lm-text-secondary)]">
+          {pngScaleNotice
+            ? t.exportModal.pngAutoScaledNotice(pngScaleNotice.actual, pngScaleNotice.requested)
+            : t.exportModal.downloadStarted}
+        </p>
+      )}
       {status === "error" && <p role="alert" className={`mt-3 text-sm ${isDark ? "text-red-400" : "text-red-700"}`}>{imageTooLarge ? t.exportModal.imageTooLarge : format === "pdf" ? t.exportModal.pdfError : t.exportModal.exportError}</p>}
     </FileDialog>
   );

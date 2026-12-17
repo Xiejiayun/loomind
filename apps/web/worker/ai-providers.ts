@@ -2710,10 +2710,26 @@ async function consumeTextTokenStream(
   let streamedMessage = "";
   let planComplete = false;
   let messageComplete = false;
+  let opsComplete = false;
+  let streamedRawOpsCount = 0;
+  let streamedSanitizedOpsCount = 0;
   let emittedPatches = 0;
   const isGenerateMap = req.intent === "generate_map";
   const sourcePassages = req.sourceTask ? req.sourcePassages ?? [] : prepareSourcePassages(req.sourcePassages);
   const groundingUrls = req.searchResults.map((source) => source.url);
+  const allowedImageUrls = [
+    ...(req.searchImages ?? []).map((img) => img.imageUrl),
+    ...(req.searchResults ?? [])
+      .map((s) => s.imageUrl)
+      .filter((u): u is string => Boolean(u)),
+  ];
+  const sanitizeOps = (candidateOps: unknown[]) =>
+    sanitizeAiSafeCommands(candidateOps, {
+      allowedCitationUrls: groundingUrls,
+      sourcePassages,
+      allowedImageUrls,
+      enforceGrounding: true,
+    });
 
   emit("status", { stage: "streaming" });
 
@@ -2724,20 +2740,22 @@ async function consumeTextTokenStream(
     lifetime.onText(delta, textBytes);
     scanner.append(delta);
 
-    // For non-map intents, stop incremental JSON re-parsing once both plan and message have finished streaming.
-    if (!isGenerateMap && planComplete && messageComplete) continue;
+    if (!isGenerateMap && planComplete && messageComplete && opsComplete) continue;
 
     const now = Date.now();
     const wantPlan = !planComplete && now - lastPlanAt >= 120;
-    const wantMessage = !isGenerateMap && !messageComplete && now - lastMessageAt >= 90;
+    const hasOpsPrefix = !isGenerateMap && !opsComplete && !scanner.isBalanced() && scanner.getAccumulated().includes('"ops"');
+    const wantNonMapPreview = !isGenerateMap && (!messageComplete || hasOpsPrefix) && now - lastMessageAt >= 90;
+    const wantMessage = !isGenerateMap && !messageComplete && wantNonMapPreview;
+    const wantOps = hasOpsPrefix && wantNonMapPreview;
     const patchIntervalMs = resolveAdaptiveMapPatchThrottleMs(scanner.getLength());
     const wantPatch = isGenerateMap && now - lastPatchAt >= patchIntervalMs;
-    if (wantPlan || wantMessage || wantPatch) {
+    if (wantPlan || wantNonMapPreview || wantPatch) {
       // Throttle attempts, including missing/unchanged fields and incomplete JSON.
       // Otherwise an omitted optional plan keeps re-parsing the full prefix on every token.
       // The final parse below always flushes the complete output and runs quality repair.
       if (wantPlan) lastPlanAt = now;
-      if (wantMessage) lastMessageAt = now;
+      if (wantNonMapPreview) lastMessageAt = now;
       if (wantPatch) lastPatchAt = now;
       const partial = scanner.parseStreamingPreview();
       if (partial && typeof partial === "object") {
@@ -2774,6 +2792,25 @@ async function consumeTextTokenStream(
           }
           if (isFinished) {
             messageComplete = true;
+          }
+        }
+        if (wantOps && Array.isArray(partial.ops)) {
+          // Only flush strictly completed ops: while `ops` is still open, element `length - 1` is still streaming,
+          // so indices `[0 .. length - 2]` have already passed their closing brace. Furthermore, for `addChildren`
+          // with >= 2 items, wait unless `ops` itself has closed or a subsequent op has started.
+          const opsArrayClosed = partial.summary !== undefined && partial.message !== undefined;
+          const completedEnd = opsArrayClosed ? partial.ops.length : Math.max(0, partial.ops.length - 1);
+          if (completedEnd > streamedRawOpsCount) {
+            const newlyClosedSlice = partial.ops.slice(streamedRawOpsCount, completedEnd);
+            const cleanSlice = sanitizeOps(newlyClosedSlice);
+            streamedRawOpsCount = completedEnd;
+            if (cleanSlice.length > 0) {
+              streamedSanitizedOpsCount += cleanSlice.length;
+              emit("commands", { ops: cleanSlice });
+            }
+          }
+          if (opsArrayClosed) {
+            opsComplete = true;
           }
         }
         if (wantPatch && partial.root) {
@@ -3050,23 +3087,13 @@ async function consumeTextTokenStream(
     throw new AiGenerationError("INVALID_OUTPUT", isNonZh ? "Expected edits or an answer about the current map." : "预期返回对当前导图的修改或回答。");
   }
   const rawOps = Array.isArray(finalObj.ops) ? finalObj.ops : [];
-  const allowedImageUrls = [
-    ...(req.searchImages ?? []).map((img) => img.imageUrl),
-    ...(req.searchResults ?? [])
-      .map((s) => s.imageUrl)
-      .filter((u): u is string => Boolean(u)),
-  ];
-  const sanitizeOps = (candidateOps: unknown[]) =>
-    sanitizeAiSafeCommands(candidateOps, {
-      allowedCitationUrls: groundingUrls,
-      sourcePassages,
-      allowedImageUrls,
-      enforceGrounding: true,
-    });
-  const ops = sanitizeOps(rawOps);
-  if (ops.length > 0) {
-    emit("commands", { ops });
+  const remainingRawOps = streamedRawOpsCount > 0 ? rawOps.slice(streamedRawOpsCount) : rawOps;
+  const remainingOps = sanitizeOps(remainingRawOps);
+  if (remainingOps.length > 0) {
+    emit("commands", { ops: remainingOps });
   }
+  const allPrimaryOps = streamedRawOpsCount > 0 ? sanitizeOps(rawOps) : remainingOps;
+  const primaryAppliedCount = streamedSanitizedOpsCount + remainingOps.length;
 
   // Emit any remaining suffix of the primary message immediately (before awaiting optional media/council passes)
   // so users never stare at a frozen bubble while background enrichment completes.
@@ -3088,7 +3115,7 @@ async function consumeTextTokenStream(
   let finalMessage = baseMessage;
 
   if (env && req.intent === "chat") {
-    const councilRes = await runChatCouncilPass(env, req, baseMessage, ops, emit, lifetime.signal);
+    const councilRes = await runChatCouncilPass(env, req, baseMessage, allPrimaryOps, emit, lifetime.signal);
     const verifiedCouncilOps = councilRes.extraOps.length > 0 ? sanitizeOps(councilRes.extraOps) : [];
     if (verifiedCouncilOps.length > 0) {
       emit("commands", { ops: verifiedCouncilOps });
@@ -3115,7 +3142,7 @@ async function consumeTextTokenStream(
       lifetime.signal.throwIfAborted();
       const targetTitle = req.targetTopicId ? findTopicTitleById(req.context?.outline, req.targetTopicId) : undefined;
       const heroImage = pickBestMatchingImageForTarget(media.images, targetTitle, req.prompt, wantsImages);
-      const alreadyAttachedImage = ops.some(
+      const alreadyAttachedImage = allPrimaryOps.some(
         (op) =>
           op.kind === "setImage" ||
           (op.kind === "addChildren" && op.items.some((item) => Boolean(item.image))),
@@ -3154,7 +3181,7 @@ async function consumeTextTokenStream(
       const targetTitle = findTopicTitleById(req.context?.outline, req.targetTopicId);
       // Only auto-attach an image on non-chat shortcuts when it actually matches the target node's subject.
       const heroImage = pickBestMatchingImageForTarget(media.images, targetTitle, req.prompt, false);
-      const alreadyAttachedImage = ops.some(
+      const alreadyAttachedImage = allPrimaryOps.some(
         (op) =>
           op.kind === "setImage" ||
           (op.kind === "addChildren" && op.items.some((item) => Boolean(item.image))),
@@ -3189,7 +3216,7 @@ async function consumeTextTokenStream(
   } else if (req.cancelPendingMediaSearch) {
     req.cancelPendingMediaSearch();
   }
-  emit("done", { summary: modelSummary || finalMessage, appliedCount: ops.length + extraApplied });
+  emit("done", { summary: modelSummary || finalMessage, appliedCount: primaryAppliedCount + extraApplied });
 }
 
 async function* iterateSseTextDeltas(

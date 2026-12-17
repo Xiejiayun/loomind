@@ -6,6 +6,7 @@ import { buildAiProposals } from "../../../packages/ai/src/proposals.js";
 import {
   clearLocalAiChatCache,
   clearLocalAiChatCaches,
+  clearOwnerSyncedAiChatCaches,
   createMapAiChatPersistence,
   readLocalAiChatCache,
   readLocalAiChatCacheAsync,
@@ -200,5 +201,29 @@ describe("AI chat IndexedDB storage + legacy migration", () => {
     expect(ls.store.size).toBe(1);
     resetAiChatStorageForTests();
     expect(readLocalAiChatCache(owner, mapId)).toHaveLength(1);
+  });
+
+  it("purges synced local AI chat caches at sign-out while preserving unsynced offline turns and other accounts", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ saved: 1 })));
+
+    await createMapAiChatPersistence("alice", "synced-map").saveMessages([
+      { id: "m1", role: "user", content: "Private synced conversation" },
+    ]);
+    await createMapAiChatPersistence("bob", "bob-map").saveMessages([
+      { id: "m2", role: "user", content: "Bob synced conversation" },
+    ]);
+    seedLocalAiChatCache("alice", "offline-pending-map", [
+      { id: "m3", role: "user", content: "Unsynced offline draft turn" },
+    ]);
+    await new Promise((r) => setTimeout(r, 15));
+
+    await clearOwnerSyncedAiChatCaches("alice");
+    resetAiChatStorageForTests();
+
+    expect(await readLocalAiChatCacheAsync("alice", "synced-map")).toEqual([]);
+    expect((await readLocalAiChatCacheAsync("alice", "offline-pending-map")).map((m) => m.id)).toEqual(["m3"]);
+    expect((await readLocalAiChatCacheAsync("bob", "bob-map")).map((m) => m.id)).toEqual(["m2"]);
   });
 });

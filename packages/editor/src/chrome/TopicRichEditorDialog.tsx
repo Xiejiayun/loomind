@@ -13,6 +13,7 @@ import { sanitizeSafeHref } from "../canvas/contrast.js";
 import { EquationView } from "../canvas/EquationView.js";
 import { useEditorI18n } from "../i18n.js";
 import { isImeComposingEvent } from "./input-guards.js";
+import { MarkdownNotePreview } from "./MarkdownNotePreview.js";
 
 export type TopicInlineEditorModalState =
   | { kind: "note"; topicId: string }
@@ -43,6 +44,7 @@ export const TopicRichEditorDialog: React.FC<TopicRichEditorDialogProps> = ({
   const topic = state ? topicMap.get(state.topicId) : undefined;
 
   const [noteText, setNoteText] = useState("");
+  const [noteTab, setNoteTab] = useState<"write" | "preview">("write");
   const [latexText, setLatexText] = useState("");
   const [linkTab, setLinkTab] = useState<"url" | "topic">("url");
   const [urlValue, setUrlValue] = useState("https://");
@@ -58,6 +60,7 @@ export const TopicRichEditorDialog: React.FC<TopicRichEditorDialogProps> = ({
     if (!state || !topic) return;
     if (state.kind === "note") {
       setNoteText(topic.note?.text ?? "");
+      setNoteTab("write");
     } else if (state.kind === "equation") {
       setLatexText(topic.equation?.latex ?? "E = mc^2");
     } else if (state.kind === "hyperlink") {
@@ -179,28 +182,49 @@ export const TopicRichEditorDialog: React.FC<TopicRichEditorDialogProps> = ({
 
           {state.kind === "note" && (
             <div className="space-y-3">
-              <textarea
-                autoFocus
-                rows={7}
-                value={noteText}
-                onCompositionStart={() => {
-                  noteComposingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  noteComposingRef.current = false;
-                }}
-                onChange={(e) => setNoteText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (isImeComposingEvent(e, noteComposingRef.current)) return;
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                    e.preventDefault();
-                    onSaveNote(topic.id, noteText.trim());
-                    onClose();
-                  }
-                }}
-                placeholder={t.dock.noteDialogPlaceholder}
-                className={`${inputCls} resize-y leading-relaxed`}
-              />
+              <Tabs.Root value={noteTab} onValueChange={(v) => setNoteTab(v as "write" | "preview")}>
+                <Tabs.List className="mb-2.5 grid grid-cols-2 gap-1 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] p-1 text-xs">
+                  <Tabs.Trigger
+                    value="write"
+                    className="rounded-lg py-1 font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)]"
+                  >
+                    {t.dock.noteTabWrite}
+                  </Tabs.Trigger>
+                  <Tabs.Trigger
+                    value="preview"
+                    className="rounded-lg py-1 font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)]"
+                  >
+                    {t.dock.noteTabPreview}
+                  </Tabs.Trigger>
+                </Tabs.List>
+                <Tabs.Content value="write" className="outline-none">
+                  <textarea
+                    autoFocus
+                    rows={7}
+                    value={noteText}
+                    onCompositionStart={() => {
+                      noteComposingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      noteComposingRef.current = false;
+                    }}
+                    onChange={(e) => setNoteText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (isImeComposingEvent(e, noteComposingRef.current)) return;
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        onSaveNote(topic.id, noteText.trim());
+                        onClose();
+                      }
+                    }}
+                    placeholder={t.dock.noteDialogPlaceholder}
+                    className={`${inputCls} resize-y leading-relaxed`}
+                  />
+                </Tabs.Content>
+                <Tabs.Content value="preview" className="outline-none">
+                  <MarkdownNotePreview markdown={noteText} emptyLabel={t.dock.notePreviewEmpty} />
+                </Tabs.Content>
+              </Tabs.Root>
               <div className="flex items-center justify-between gap-2">
                 {topic.note?.text ? (
                   <button

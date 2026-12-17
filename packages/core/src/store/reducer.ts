@@ -1765,6 +1765,18 @@ function applyMindmapCommandInternal(
         rejected = idErr;
         return;
       }
+      if (cmd.assets) {
+        for (const asset of Object.values(cmd.assets)) {
+          const assetErr = validateAssetSafety(asset);
+          if (assetErr) {
+            rejected = assetErr;
+            return;
+          }
+        }
+        for (const [resId, asset] of Object.entries(cmd.assets)) {
+          draft.assets[resId] = asset;
+        }
+      }
       for (const id of sheetIds) addedEntityIds.push(id);
       draft.sheets.push(cmd.sheet);
       draft.activeSheetId = cmd.sheet.id;

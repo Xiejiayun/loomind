@@ -17,6 +17,7 @@ import {
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { FileDialog } from "./FileDialog.js";
+import { buildAppendImportedSheetsBatch } from "./import-merge.js";
 
 const MAX_XMIND_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_TEXT_IMPORT_BYTES = 16 * 1024 * 1024;
@@ -37,6 +38,8 @@ const readers: Record<string, (file: File) => Promise<MindmapDocument>> = {
 
 export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onClose: () => void }) {
   const { locale, t: { cancel, structures, importModal: messages } } = useEditorI18n();
+  const currentDoc = useMindmapStore((state) => state.doc);
+  const dispatch = useMindmapStore((state) => state.dispatch);
   const replaceDocument = useMindmapStore((state) => state.replaceDocument);
   const fileRef = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
@@ -98,6 +101,22 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
     } catch (reason) {
       setError(messages.importError(reason instanceof Error ? reason.message : String(reason)));
     }
+  }
+
+  function appendImportedDoc(importedDoc: MindmapDocument) {
+    const built = buildAppendImportedSheetsBatch(currentDoc, importedDoc);
+    if ("error" in built) {
+      setError(
+        messages.importError(
+          built.error === "SHEET_LIMIT"
+            ? "Maximum sheet count exceeded (50)."
+            : "Maximum topic count exceeded (10,000).",
+        ),
+      );
+      return;
+    }
+    dispatch(built.batch);
+    onClose();
   }
 
   async function importFile(input: HTMLInputElement) {
@@ -167,13 +186,20 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
         <p className="text-[11px] leading-relaxed text-[var(--lm-text-secondary)]">
           {messages.replaceConfirm}
         </p>
-        <div className="flex items-center justify-end gap-2 pt-1">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={() => setPendingDoc(null)}
             className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)]"
           >
             {cancel}
+          </button>
+          <button
+            type="button"
+            onClick={() => appendImportedDoc(pendingDoc.doc)}
+            className="rounded-lg border border-[var(--lm-accent-border)] bg-[var(--lm-bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] hover:bg-[var(--lm-bg-hover)]"
+          >
+            {messages.appendSheetsBtn(pendingDoc.doc.sheets.length)}
           </button>
           <button
             type="button"
@@ -285,7 +311,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
         <p className="text-[11px] leading-relaxed text-[var(--lm-text-secondary)]">
           {messages.replaceConfirm}
         </p>
-        <div className="flex items-center justify-end gap-2 pt-1">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={() => setOfficePreview(null)}
@@ -297,11 +323,20 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
             type="button"
             disabled={Boolean(error) || officePreview.result.documentJsonBytes > CLOUD_JSON_BUDGET_BYTES ||
               (officePreview.format === "xlsx" && officePreview.result.passages.length === 0)}
+            onClick={() => appendImportedDoc(officePreview.result.document)}
+            className="rounded-lg border border-[var(--lm-accent-border)] bg-[var(--lm-bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] hover:bg-[var(--lm-bg-hover)] disabled:opacity-50"
+          >
+            {messages.appendSheetsBtn(officePreview.result.document.sheets.length)}
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(error) || officePreview.result.documentJsonBytes > CLOUD_JSON_BUDGET_BYTES ||
+              (officePreview.format === "xlsx" && officePreview.result.passages.length === 0)}
             onClick={() => {
               replaceDocument(officePreview.result.document);
               onClose();
             }}
-            className="rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)]"
+            className="rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)] disabled:opacity-50"
           >
             {messages.confirmImport}
           </button>
@@ -332,13 +367,20 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
         <p className="text-[11px] leading-relaxed text-[var(--lm-text-secondary)]">
           {messages.replaceConfirm}
         </p>
-        <div className="flex items-center justify-end gap-2 pt-1">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={() => setXmindReport(null)}
             className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)]"
           >
             {cancel}
+          </button>
+          <button
+            type="button"
+            onClick={() => appendImportedDoc(xmindReport.doc)}
+            className="rounded-lg border border-[var(--lm-accent-border)] bg-[var(--lm-bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] hover:bg-[var(--lm-bg-hover)]"
+          >
+            {messages.appendSheetsBtn(xmindReport.doc.sheets.length)}
           </button>
           <button
             type="button"

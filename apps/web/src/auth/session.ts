@@ -34,14 +34,25 @@ export function useSession() {
     if (cleaningSources.current || !pendingSourceCleanup.current.size) return;
     cleaningSources.current = true;
     try {
-      const [{ clearOwnerSourceTasks }, { clearOwnerDecisionPilotJournal }, { clearOwnerProposalRecovery }] = await Promise.all([
-        import("../sources/storage.js"), import("../sources/pilot-journal.js"), import("../sources/proposal-recovery.js"),
+      const [
+        { clearOwnerSourceTasks },
+        { clearOwnerDecisionPilotJournal },
+        { clearOwnerProposalRecovery },
+        { clearOwnerSyncedAiChatCaches },
+      ] = await Promise.all([
+        import("../sources/storage.js"),
+        import("../sources/pilot-journal.js"),
+        import("../sources/proposal-recovery.js"),
+        import("../drafts/ai-chat.js"),
       ]);
       for (const owner of pendingSourceCleanup.current) {
         // Attempt every partition even if one database is unavailable; retry the
         // owner on any failure. A source-cache failure must not retain pilot data.
         const results = await Promise.allSettled([
-          clearOwnerSourceTasks(owner), clearOwnerDecisionPilotJournal(owner), clearOwnerProposalRecovery(owner),
+          clearOwnerSourceTasks(owner),
+          clearOwnerDecisionPilotJournal(owner),
+          clearOwnerProposalRecovery(owner),
+          clearOwnerSyncedAiChatCaches(owner),
         ]);
         if (results.some((result) => result.status === "rejected")) throw new Error("LOCAL_CLEANUP_FAILED");
         pendingSourceCleanup.current.delete(owner);

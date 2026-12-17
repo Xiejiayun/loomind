@@ -69,6 +69,9 @@ export interface EditorMessages {
     linkClear: string;
     noteDialogTitle: string;
     noteDialogPlaceholder: string;
+    noteTabWrite: string;
+    noteTabPreview: string;
+    notePreviewEmpty: string;
     noteSave: string;
     noteClear: string;
     equationDialogTitle: string;
@@ -235,6 +238,7 @@ export interface EditorMessages {
     fileTooLarge: (mb: number) => string;
     replaceConfirm: string;
     confirmImport: string;
+    appendSheetsBtn: (count: number) => string;
     preservedLabel: string;
     officeSummary: (format: string, units: number, passages: number, kb: number) => string;
     officeSizeWarning: (mb: string) => string;
@@ -251,6 +255,7 @@ export interface EditorMessages {
     exportHeading: string;
     exporting: string;
     downloadStarted: string;
+    pngAutoScaledNotice: (actualScale: string, requestedScale: number) => string;
     exportError: string;
     imageTooLarge: string;
     png1xLabel: string;
