@@ -134,6 +134,8 @@ AI 配图完成后，编辑器会下载并解码图片，将不超过 512 KiB �
 
 ## Pitch 原文与保存
 
+审批后的会议记录通过一次 `topic/insertSubtrees` 写入当前画布的根主题下；条目和任务是普通导图内容，遵循原有共享权限。会议节点的可选 `MindmapTopic.pitchMeeting` 保存 `version: 1`、`recordedAt` 和最多 30 个 `pageHashes`，不写入 `pitchDeck`，不会消耗 128 KiB 文稿配额。`computePitchMeetingPages(sheet, slides)` 按原稿下标返回可见页及其来源的比较指纹，不包含演讲备注或隐藏页。该基准只用于变化提示，不证明记录的真实性；移除会议节点也会移除对应基准。
+
 演示路线、教学揭示和现场缩时只存在于播放会话，不会覆盖原稿或改变 PPTX。可选的 `@loomind/ai` 操作 `directPitchPresentation` 复用 `pitch_outline`，仅发送受众、可见页标题和结构；返回的 `index` 指向输入数组（含隐藏页）的原始位置，`cue` 是待演讲者审阅的 AI 提示，不是证据。请在文稿或受众变化后丢弃旧结果。
 
 Pitch 的 `verifyPitchSlide` / `verifyPitchDeck` 保留经过语义与来源校验的可编辑原文。`computeSlideLayout` 的 `normalizedSlide`、`contentLayout` 和 `headerLayout` 是交付用的展示投影；不要把拟合摘录或派生备注写回原文。HTML 与 PPTX 应使用同一份计算结果。`ComputedBlockRect.sourceIndex` 和卡片等条目的 `sourceIndex` 对应原始数组位置；合法 ID 可以重复，不应用 ID 查找替代原始位置。

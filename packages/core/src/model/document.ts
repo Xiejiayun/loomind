@@ -1,4 +1,4 @@
-import type { PitchDeckV2 } from "../pitch/schema.js";
+import type { PitchDeckV2, PitchMeeting } from "../pitch/schema.js";
 
 export type MindmapStructure =
   | "mindmap"
@@ -202,6 +202,7 @@ export interface MindmapTopic {
   equation?: { latex: string };
   image?: { resourceId: string; width: number; height: number; pos: "top" | "left" | "right" };
   provenance?: TopicProvenance;
+  pitchMeeting?: PitchMeeting;
 
   children: MindmapTopic[];
 }

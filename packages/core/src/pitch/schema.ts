@@ -12,6 +12,13 @@ import { isSafeExternalAssetUrl } from "../model/svg-safety.js";
 export const PITCH_DECK_MAX_SLIDES = 30;
 export const PITCH_DECK_MAX_JSON_BYTES = 131_072; // 128 KiB hard persistence cap
 
+export const PitchMeetingSchema = z.object({
+  version: z.literal(1),
+  recordedAt: z.string().datetime(),
+  pageHashes: z.array(z.string().regex(/^v2:[a-f0-9]{12}$/)).max(PITCH_DECK_MAX_SLIDES),
+});
+export type PitchMeeting = z.infer<typeof PitchMeetingSchema>;
+
 export type EpistemicKind = "source" | "synthesis" | "placeholder";
 export const EpistemicKindSchema = z.enum(["source", "synthesis", "placeholder"]);
 

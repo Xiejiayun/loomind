@@ -46,6 +46,7 @@ import {
   MonitorPlay,
   Network,
   Clapperboard,
+  ClipboardCheck,
   Search,
   Palette,
   PanelLeftClose,
@@ -132,6 +133,8 @@ import { DirectorPanel } from "./DirectorPanel.js";
 import { PitchCopilot } from "./PitchCopilot.js";
 import { usePresenterWindow } from "./presenter-window.js";
 import type { MeetingRecord } from "./copilot.js";
+import { MeetingReview } from "./MeetingReview.js";
+import { prepareMeeting } from "./meeting-memory.js";
 import { finishInTwoMinutes, revealCount, slideSeconds, type PresentationRoute } from "./presentation-route.js";
 import { getSlideChartData } from "./chart-presentation.js";
 import { capturePitchSlideTarget, getPitchSourceSlideIndices, isPitchSlideTargetCurrent, isPitchSlideViewCurrent, type PitchSlideTarget } from "./source-target.js";
@@ -671,6 +674,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [directorOpen, setDirectorOpen] = useState(false);
   const { presenter, blocked: popupBlocked, open: openPresenter, close: closePresenter } = usePresenterWindow(t.pitch.copilot);
   const [meetingRecords, setMeetingRecords] = useState<MeetingRecord[]>([]);
+  const [meetingReview, setMeetingReview] = useState<typeof doc | null>(null);
+  const meetingTrigger = useRef<HTMLButtonElement>(null);
   const directorTrigger = useRef<HTMLButtonElement>(null);
   const [route, setRoute] = useState<PresentationRoute | null>(null);
   const [revealed, setRevealed] = useState(0);
@@ -1005,6 +1010,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const startRoute = (next: PresentationRoute) => {
     if (!next.pages.length) return;
     setDirectorOpen(false);
+    setMeetingReview(null);
     setRoute(next);
     setPresentIdx(0);
     setOverviewGridOpen(false);
@@ -1937,6 +1943,30 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     setWriteBackOpen(true);
   };
 
+  const showWriteBackCount = (count: number) => {
+    setWriteBackNotice(t.pitch.syncMindmapApplied(count));
+    setTimeout(() => {
+      if (mountedRef.current) setWriteBackNotice(null);
+    }, 3500);
+  };
+
+  const applyMeeting = (chosen: MeetingRecord[]) => {
+    if (readOnlyRef.current || !mountedRef.current || deckStreamingRef.current || pendingSlideProposalRef.current || sourceEditorSessionRef.current) {
+      return t.pitch.sourceEditor.readOnly;
+    }
+    if (sourceBlocked || !isSourceScopeCurrent()) return t.sourceTask.restore;
+    if (!meetingReview || meetingReview !== readLiveDocument() || meetingReview !== adapter.getDocument()) return t.rejections.STALE_PITCH_EDIT;
+    const prepared = prepareMeeting(meetingReview, slides, chosen, locale, t.pitch);
+    if ("error" in prepared) return prepared.error;
+    const rejection = dispatch(prepared.command);
+    if (rejection) return t.rejections[rejection.code];
+    if (meetingReview === adapter.getDocument()) return t.rejections.STALE_PITCH_EDIT;
+    const saved = new Set(chosen.map(item => item.id));
+    setMeetingRecords(previous => previous.filter(item => !saved.has(item.id)));
+    setMeetingReview(null);
+    showWriteBackCount(chosen.length);
+  };
+
   const handleApplyWriteBack = () => {
     if (!isSourceScopeCurrent()) { dismissWriteBack(true); setWriteBackNotice(t.sourceTask.restore); return; }
     if (pendingSlideProposalRef.current || sourceEditorSessionRef.current) return;
@@ -1956,10 +1986,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       locale,
     );
     dismissWriteBack(true);
-    setWriteBackNotice(t.pitch.syncMindmapApplied(report.appliedCount));
-    setTimeout(() => {
-      if (mountedRef.current) setWriteBackNotice(null);
-    }, 3500);
+    showWriteBackCount(report.appliedCount);
   };
 
   const handleJump = (topicId: string) => {
@@ -1975,7 +2002,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       // The nested source editor owns its complete focus and keyboard scope.
       if (sourceEditorSessionRef.current) return;
       // The modal actions popover owns Escape, Tab and navigation while open.
-      if (footerActionsOpen || directorOpen) return;
+      if (footerActionsOpen || directorOpen || meetingReview) return;
       if (mode === "present" && presentPanel) {
         if (presentPanel === "map" && e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
@@ -2138,6 +2165,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     slides.length,
     presentableSlides.length,
     directorOpen,
+    meetingReview,
     presenter,
     stepPresentation,
     setPresentIdx,
@@ -3097,6 +3125,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             {t.pitch.exportPptx}
           </button>
 
+          {mode === "studio" && <button type="button" ref={meetingTrigger} data-pitch-action="meeting" aria-label={t.pitch.meetingMemory}
+            title={t.pitch.meetingMemory} aria-haspopup="dialog" disabled={deckStreaming || slideOpLoading || Boolean(pendingSlideProposal) || imageUploadBusy}
+            onClick={() => setMeetingReview(doc)}
+            className="inline-flex min-h-9 items-center gap-1 rounded-full border border-teal-500/40 px-3 font-semibold text-teal-800 hover:bg-teal-500/10 disabled:opacity-50 dark:text-teal-200">
+            <ClipboardCheck className="size-4" /><span className={meetingRecords.length ? "" : "hidden xl:inline"}>{t.pitch.meetingMemory}</span>
+            {meetingRecords.length > 0 && <span className="tabular-nums">{meetingRecords.length}</span>}
+          </button>}
           <button type="button" ref={directorTrigger} data-pitch-action="director" aria-label={t.pitch.director} title={t.pitch.director} aria-haspopup="dialog"
             disabled={deckStreaming || !presentableSlides.length || Boolean(pendingSlideProposal)} onClick={() => setDirectorOpen(true)}
             className="inline-flex min-h-9 items-center gap-1 rounded-full border border-indigo-400/40 px-3 font-semibold text-indigo-700 hover:bg-indigo-500/15 disabled:opacity-50 dark:text-indigo-200">
@@ -4124,6 +4159,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           </div>
         </div>
       )}
+      {meetingReview && <PresentationPanel title={t.pitch.meetingMemory} closeLabel={t.pitch.backToStudio} returnTo={meetingTrigger} onClose={() => setMeetingReview(null)}>
+        <MeetingReview sheet={sheet} slides={slides} current={currentSlide} records={meetingRecords} update={setMeetingRecords}
+          readOnly={readOnly} onApply={applyMeeting} onStart={pages => startRoute({ kind: "deep", pages, cues: new Map() })} />
+      </PresentationPanel>}
       {directorOpen && <PresentationPanel title={t.pitch.director} closeLabel={t.pitch.backToStudio} returnTo={directorTrigger} onClose={() => setDirectorOpen(false)}>
         <DirectorPanel slides={directorSlides} initialAudience={resolvedDeck.intent?.audience}
           ai={hasAi && !sourceSession && !sheet.sourceTask ? aiRuntime : undefined} onStart={startRoute} />

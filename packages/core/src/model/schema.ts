@@ -2,7 +2,7 @@ import { z } from "zod";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { InlineAsset, MindmapDocument, MindmapTopic } from "./document.js";
-import { PitchDeckV2Schema } from "../pitch/schema.js";
+import { PitchDeckV2Schema, PitchMeetingSchema } from "../pitch/schema.js";
 import { TopicCitationSchema } from "./citation-schema.js";
 export { TopicCitationSchema } from "./citation-schema.js";
 import { EvidenceBindingSchema } from "./evidence-schema.js";
@@ -231,6 +231,7 @@ export const MindmapTopicSchema: z.ZodType<MindmapTopic> = z.lazy(() =>
       })
       .optional(),
     provenance: TopicProvenanceSchema.optional(),
+    pitchMeeting: PitchMeetingSchema.optional(),
     children: z.array(MindmapTopicSchema),
   }),
 );

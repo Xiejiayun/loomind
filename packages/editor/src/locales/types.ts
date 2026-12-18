@@ -624,6 +624,15 @@ export interface EditorMessages {
     overviewGridBtn: string;
     overviewGridTitle: string;
     presenterConsole: string;
+    meetingMemory: string;
+    meetingHint: string;
+    meetingInclude: string;
+    meetingOwner: string;
+    meetingDue: string;
+    meetingChanges: string;
+    meetingPlay: string;
+    meetingNoChanges: string;
+    meetingInvalid: string;
     copilot: string;
     copilotHint: string;
     copilotBlocked: string;

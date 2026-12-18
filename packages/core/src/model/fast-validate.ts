@@ -29,6 +29,7 @@ import type {
 } from "./document.js";
 import {
   PitchDeckV2Schema,
+  PitchMeetingSchema,
   type PitchDeckV2,
 } from "../pitch/schema.js";
 import { decodeBase64Utf8, isSafeExternalAssetUrl, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
@@ -709,6 +710,7 @@ function parseTopic(v: unknown): Result<MindmapTopic> {
   let equationOut: { latex: string } | undefined;
   let imageOut: MindmapTopic["image"];
   let provenanceOut: TopicProvenance | undefined;
+  let meetingOut: MindmapTopic["pitchMeeting"];
 
   if (Object.hasOwn(v, "subtitle")) {
     matched += 1;
@@ -922,6 +924,15 @@ function parseTopic(v: unknown): Result<MindmapTopic> {
       }
     }
   }
+  if (Object.hasOwn(v, "pitchMeeting")) {
+    matched += 1;
+    if (v.pitchMeeting !== undefined) {
+      const meeting = PitchMeetingSchema.safeParse(v.pitchMeeting);
+      if (!meeting.success) return INVALID;
+      meetingOut = meeting.data;
+      stripped = true;
+    }
+  }
   if (Object.hasOwn(v, "provenance")) {
     matched += 1;
     if (v.provenance !== undefined) {
@@ -959,6 +970,7 @@ function parseTopic(v: unknown): Result<MindmapTopic> {
     if (equationOut !== undefined) out.equation = equationOut;
     if (imageOut !== undefined) out.image = imageOut;
     if (provenanceOut !== undefined) out.provenance = provenanceOut;
+    if (meetingOut !== undefined) out.pitchMeeting = meetingOut;
     return out;
   }
 

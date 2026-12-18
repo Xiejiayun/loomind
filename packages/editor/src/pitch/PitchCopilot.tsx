@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowRight, ChevronLeft, ChevronRight, Plus, X } from "lucide-react";
 import { collectPitchSlideSourceTopicIds, generateId, type MindmapSheet, type PitchQaItem, type PitchSlideV2 } from "@loomind/core";
 import { useEditorI18n } from "../i18n.js";
+import { meetingLabels } from "./meeting-memory.js";
 import { hasWeakEvidence, nextDiscussion, presenterPace, recordKinds, type MeetingRecord, type RecordKind } from "./copilot.js";
 import type { PresentationRoute } from "./presentation-route.js";
 import type { PresentationTimerStore } from "./PitchOverlay.js";
@@ -47,7 +48,7 @@ export function PitchCopilot(props: CopilotProps) {
   const suggested = nextDiscussion(sheet, slides, current);
   const notes = slide.speakerNotes;
   const questions = props.qa.filter(item => !item.relatedSlideIds.length || item.relatedSlideIds.includes(slide.slideId));
-  const labels = { decision: pitch.meetingDecision, objection: pitch.meetingObjection, gap: pitch.meetingGap, action: pitch.meetingAction };
+  const labels = meetingLabels(pitch);
   const question = slide.archetype === "kpi-scorecard" || slide.blocks.some(block => block.kind === "visual-media" && block.mediaKind === "chart")
     ? pitch.askScope : pitch.askReason;
   const record = (category: RecordKind, text: string) => {
