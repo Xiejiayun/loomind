@@ -31,15 +31,18 @@ export function buildStoryMap(sheet: MindmapSheet, slides: readonly PitchSlideV2
   };
   for (const root of [...sheet.rootTopic.children, ...sheet.floatingTopics, ...sheet.summaries.map(summary => summary.topic)]) project(root);
   const branches = new Map<string, StoryBranch>();
+  const main: StoryTopic = { id: sheet.rootTopic.id, title: mainLabel, children: [] };
   for (const { index, sources } of pages) {
-    const owner = sources.map(source => owners.get(source)).find(Boolean);
-    const id = owner?.id ?? sheet.rootTopic.id;
-    let branch = branches.get(id);
-    if (!branch) {
-      branch = { id, title: owner?.title || mainLabel, pages: [], topics: owner?.children ?? [] };
-      branches.set(id, branch);
+    const pageOwners = new Set(sources.map(source => owners.get(source)).filter(owner => owner !== undefined));
+    if (!pageOwners.size) pageOwners.add(main);
+    for (const owner of pageOwners) {
+      let branch = branches.get(owner.id);
+      if (!branch) {
+        branch = { id: owner.id, title: owner.title || mainLabel, pages: [], topics: owner.children };
+        branches.set(owner.id, branch);
+      }
+      branch.pages.push(index);
     }
-    branch.pages.push(index);
   }
   return [...branches.values()];
 }

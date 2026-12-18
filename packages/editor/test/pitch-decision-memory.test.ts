@@ -5,6 +5,7 @@ import {
 } from "@loomind/core";
 import { LoroSyncAdapter } from "@loomind/core/loro";
 import { getEditorMessages } from "../src/i18n.js";
+import { resolveActivePitchDeck } from "../src/pitch/compiler.js";
 import type { MeetingRecord } from "../src/pitch/copilot.js";
 import { meetingPlayback, prepareMeeting } from "../src/pitch/meeting-memory.js";
 
@@ -31,7 +32,7 @@ function fixture() {
 }
 
 function command(doc: MindmapDocument) {
-  const result = prepareMeeting(doc, doc.sheets[0].pitchDeck!.slides, records, "en", pitch);
+  const result = prepareMeeting(doc, records, "en", pitch);
   if ("error" in result) throw new Error(result.error);
   return result.command;
 }
@@ -78,6 +79,23 @@ it("round-trips the checkpoint through Loro and both document parsers, excluding
   expect(meetingPlayback(sheet, slides)?.changed).toEqual([0, 1, 3]);
 });
 
+it("checks an auto-generated deck against the recorded map without persisting a deck or hiding later edits", () => {
+  const doc = fixture();
+  delete doc.sheets[0].pitchDeck;
+  const adapter = new LoroSyncAdapter(doc, 102n);
+  expect(adapter.applyCommand(command(adapter.getDocument()))).toBeUndefined();
+  const reopened = LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot(), 103n);
+  const changes = () => {
+    const saved = reopened.getDocument();
+    const { slides } = resolveActivePitchDeck(saved, { locale: "en" });
+    return meetingPlayback(saved.sheets[0], slides)?.changed;
+  };
+  expect(reopened.getDocument().sheets[0].pitchDeck).toBeUndefined();
+  expect(changes()).toEqual([]);
+  expect(reopened.applyCommand({ type: "topic/setSubtitle", sheetId: "sheet", topicId: "plan", subtitle: "Revised scope" })).toBeUndefined();
+  expect(changes()?.length).toBeGreaterThan(0);
+});
+
 it("matches repeated pages once, ignores reorder, and rejects an oversized checkpoint in both parsers", () => {
   const adapter = new LocalImmerSyncAdapter(fixture());
   expect(adapter.applyCommand(command(adapter.getDocument()))).toBeUndefined();
@@ -96,6 +114,6 @@ it("rejects an empty review and keeps invalid owners out of the document", () =>
   const slides = doc.sheets[0].pitchDeck!.slides;
   expect(meetingPlayback(doc.sheets[0], slides)).toBeNull();
   for (const items of [[], [{ ...records[0], text: " " }], [{ ...records[3], owner: "A".repeat(81) }]]) {
-    expect(prepareMeeting(doc, slides, items, "en", pitch)).toEqual({ error: pitch.meetingInvalid });
+    expect(prepareMeeting(doc, items, "en", pitch)).toEqual({ error: pitch.meetingInvalid });
   }
 });

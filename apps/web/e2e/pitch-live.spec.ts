@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { compileSmartPitchDeck, computePitchTopicHashes, createDocument, createSheet, createTopic, richTextToPlainText, type PitchSlideV2, type TopicCitation } from "@mindmap/core";
+import { compileSmartPitchDeck, computePitchTopicHashes, createDocument, createSheet, createTopic, richTextToPlainText, type MindmapDocument, type PitchSlideV2, type TopicCitation } from "@mindmap/core";
 import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
 import { readBinaryDraft, verifyBinaryPersistence } from "./pitch-persistence-helpers.js";
 import { expandSourceSections, openSourceEditor, openSourcePitch, saveSource, selectRawSlide, sourceBackup, sourceInput } from "./pitch-source-editor-helpers.js";
@@ -37,6 +37,12 @@ async function openLivePitch(page: Page) {
   deck.qaBrief = [{ id: "qa-review", persona: "Sponsor", question: "What limits this pilot?", relatedSlideIds: ["plan"],
     suggestedAnswer: { text: "Review eligibility", epistemic: "synthesis", sourceRefs: [] }, prepGap: "Confirm eligibility criteria" }];
   sheet.pitchDeck = deck;
+  await importPitchMap(page, doc);
+  await expect(stage(page)).toContainText("Not for playback");
+  return deck.deckId;
+}
+
+async function importPitchMap(page: Page, doc: MindmapDocument) {
   await openBlankEditor(page);
   const importing = await openFileDialog(page, "Import");
   await importing.locator("input[type=file]").setInputFiles({
@@ -47,9 +53,48 @@ async function openLivePitch(page: Page) {
   const pitch = page.getByRole("button", { name: "Pitch", exact: true });
   if (!await pitch.isVisible()) await page.getByRole("button", { name: "More actions", exact: true }).last().click();
   await pitch.click();
-  await expect(stage(page)).toContainText("Not for playback");
-  return deck.deckId;
 }
+
+function plainMap() {
+  const children = ["Problem", "Audience", "Solution", "Pricing"].map(title => createTopic(title.toLowerCase(), title));
+  return createDocument([createSheet("flat", "Launch plan", createTopic("root", "Launch plan", { children }))]);
+}
+
+test("keeps every branch of an auto-generated shared slide and remembers the selected path", async ({ page }) => {
+  await importPitchMap(page, plainMap());
+  await action(page, "start-map").click();
+  const panel = page.locator("[data-pitch-map]");
+  await expect(panel.locator("[data-pitch-branch]")).toHaveCount(4);
+  for (const title of ["Pricing", "Audience"]) {
+    const branch = panel.locator(`[data-pitch-branch="${title.toLowerCase()}"]`);
+    await branch.click();
+    const shared = panel.locator("[data-pitch-map-page]").filter({ hasText: "4 key themes" });
+    await shared.click();
+    await expect(stage(page)).toContainText(title);
+    await expect(page.locator("[data-pitch-path]")).toContainText(title);
+    await page.keyboard.press("m");
+    await expect(branch).toHaveAttribute("aria-pressed", "true");
+    await expect(shared).toHaveAttribute("aria-current", "step");
+  }
+});
+
+test("does not flag an approved decision as a subsequent change when reopening an auto-generated deck", async ({ page }) => {
+  await importPitchMap(page, plainMap());
+  await action(page, "meeting").click();
+  const review = page.locator("[data-meeting-review]");
+  await review.locator('[data-meeting-add="decision"]').click();
+  await review.getByLabel("Decision", { exact: true }).fill("Approve the trial");
+  await action(page, "apply-meeting").click();
+  await expect(review).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(action(page, "meeting")).toBeHidden();
+  await openSourcePitch(page);
+  await action(page, "meeting").click();
+  await review.locator("summary").click();
+  await expect(review).toContainText("Approve the trial");
+  await expect(review).toContainText("No new or changed visible slides or sources");
+  await expect(review.locator("[data-meeting-change]")).toHaveCount(0);
+});
 
 test("explores a living map and returns to the correct non-hidden studio page", async ({ page }) => {
   await openLivePitch(page);

@@ -684,7 +684,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     setRawPresentIdx(next);
   }, []);
   const [presentPanel, setPresentPanel] = useState<"map" | { claim?: string } | null>(null);
-  const [followMap, setFollowMap] = useState(false);
+  const [mapBranchId, setMapBranchId] = useState<string>();
+  const followMap = mapBranchId !== undefined || route?.kind === "explore";
   const mapTrigger = useRef<HTMLButtonElement>(null);
   const diveTrigger = useRef<HTMLButtonElement>(null);
   const [railOpen, setRailOpen] = useState(() =>
@@ -948,6 +949,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const currentTarget = useMemo(() => capturePitchSlideTarget(doc, sheet.id, resolvedDeck, safeSlideIdx, slideOwner), [doc, sheet.id, resolvedDeck, safeSlideIdx, slideOwner]);
   currentTargetRef.current = currentTarget;
   const safePresentIdx = Math.max(0, Math.min(presentIdx, Math.max(0, presentableSlides.length - 1)));
+  const currentBranches = storyBranches.filter(branch => branch.pages.includes(safePresentIdx));
+  const currentBranch = currentBranches.find(branch => branch.id === mapBranchId) ?? currentBranches[0];
   const activePresentSlide = presentableSlides[safePresentIdx];
   const nextPresentSlide = presentableSlides[safePresentIdx + 1];
   const presentSourceIndex = presentableEntries[safePresentIdx]?.sourceIndex;
@@ -1014,14 +1017,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     setRoute(next);
     setPresentIdx(0);
     setOverviewGridOpen(false);
-    setFollowMap(next.kind === "explore");
+    setMapBranchId(undefined);
     setPresentPanel(next.kind === "explore" ? "map" : null);
     setMode("present");
   };
   const leavePresentation = useCallback(() => {
     closePresenter();
     setRoute(null);
-    setFollowMap(false);
+    setMapBranchId(undefined);
     setPresentPanel(null);
     const index = presentableEntries[safePresentIdx]?.sourceIndex;
     if (index !== undefined) setSlideIdx(index);
@@ -1956,7 +1959,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     }
     if (sourceBlocked || !isSourceScopeCurrent()) return t.sourceTask.restore;
     if (!meetingReview || meetingReview !== readLiveDocument() || meetingReview !== adapter.getDocument()) return t.rejections.STALE_PITCH_EDIT;
-    const prepared = prepareMeeting(meetingReview, slides, chosen, locale, t.pitch);
+    const prepared = prepareMeeting(meetingReview, chosen, locale, t.pitch);
     if ("error" in prepared) return prepared.error;
     const rejection = dispatch(prepared.command);
     if (rejection) return t.rejections[rejection.code];
@@ -2404,7 +2407,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </div>}
         {followMap && <button type="button" data-pitch-path="" onClick={() => setPresentPanel("map")}
           className="mx-auto flex min-h-9 max-w-full shrink-0 items-center gap-2 rounded-full px-4 text-xs text-indigo-200 hover:bg-white/10">
-          <Network className="size-4 shrink-0" /><span className="truncate">{storyBranches.find(branch => branch.pages.includes(safePresentIdx))?.title}</span>
+          <Network className="size-4 shrink-0" /><span className="truncate">{currentBranch?.title}</span>
           <ChevronRight className="size-3 shrink-0" /><span className="truncate text-slate-400">{t.pitch.archetypeNames[presentSlide.archetype]}</span>
         </button>}
         <div className="relative flex min-h-0 flex-1 items-center justify-center p-2 sm:p-4">
@@ -2529,8 +2532,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           <DeepDive sheet={sheet} slide={presentSlide} slides={presentableSlides} initialClaim={presentPanel.claim} />
         </PresentationPanel>}
         {presentPanel === "map" && <PresentationPanel title={t.pitch.livingMap} returnTo={mapTrigger} onClose={() => setPresentPanel(null)}>
-          <LivingMap title={resolvedDeck.title} branches={storyBranches} slides={presentableSlides} current={safePresentIdx}
-            onChoose={index => { setPresentIdx(index); setFollowMap(true); setPresentPanel(null); }} />
+          <LivingMap title={resolvedDeck.title} branches={storyBranches} slides={presentableSlides} current={safePresentIdx} currentBranch={currentBranch}
+            onChoose={(index, branchId) => { setPresentIdx(index); setMapBranchId(branchId); setPresentPanel(null); }} />
         </PresentationPanel>}
 
         {/* Blackout Audience Curtain (Key: B) */}
