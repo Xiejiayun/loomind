@@ -224,3 +224,25 @@ test("reviews only selected records, persists actionable decisions, and starts t
   await page.keyboard.press("Escape");
   await expect(stage(page)).toContainText("Pilot scope");
 });
+
+test("opens a styled offline presenter window without refetching stylesheets", async ({ page, context }) => {
+  await openLivePitch(page);
+  await page.getByRole("button", { name: "Present", exact: true }).first().click();
+  const requested: string[] = [];
+  context.on("request", request => { if (request.resourceType() === "stylesheet") requested.push(request.url()); });
+  await context.setOffline(true);
+  try {
+    const presenter = await openCopilot(page);
+    await expect(presenter.locator("[data-pitch-copilot] > header")).toHaveCSS("display", "flex");
+    await expect(presenter.getByRole("button", { name: "Record", exact: true })).toHaveCSS("min-height", "44px");
+    await presenter.locator("[data-copilot-jump]").click();
+    await expect(stage(page)).toContainText("Pilot results");
+    await expect(presenter.getByText(/^Source evidence is missing/)).toHaveCount(1);
+    await expect(page.locator("body")).not.toContainText("Presenter only");
+    await presenter.getByRole("button", { name: "Back to Studio" }).click();
+    await expect.poll(() => presenter.isClosed()).toBe(true);
+    expect(requested).toEqual([]);
+  } finally {
+    await context.setOffline(false);
+  }
+});
