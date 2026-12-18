@@ -317,6 +317,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "静谧森系",
     "sunset-coral": "日落珊瑚",
     blueprint: "蓝图工程",
+    "apricot-paper": "杏色暖纸",
   },
   "zh-TW": {
     workspace: "工作區",
@@ -330,6 +331,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "靜謐森系",
     "sunset-coral": "日落珊瑚",
     blueprint: "藍圖工程",
+    "apricot-paper": "杏色暖紙",
   },
   en: {
     workspace: "Workspace",
@@ -343,6 +345,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "Forest Calm",
     "sunset-coral": "Sunset Coral",
     blueprint: "Blueprint",
+    "apricot-paper": "Apricot Paper",
   },
   ja: {
     workspace: "ワークスペース",
@@ -356,6 +359,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "フォレストカーム",
     "sunset-coral": "サンセットコーラル",
     blueprint: "ブループリント",
+    "apricot-paper": "アプリコット紙",
   },
   ko: {
     workspace: "워크스페이스",
@@ -369,6 +373,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "포레스트 캄",
     "sunset-coral": "선셋 코랄",
     blueprint: "블루프린트",
+    "apricot-paper": "살구색 종이",
   },
   es: {
     workspace: "Espacio de trabajo",
@@ -382,6 +387,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "Bosque sereno",
     "sunset-coral": "Coral atardecer",
     blueprint: "Plano técnico",
+    "apricot-paper": "Papel albaricoque",
   },
   fr: {
     workspace: "Espace de travail",
@@ -395,6 +401,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "Forêt sereine",
     "sunset-coral": "Corail crépuscule",
     blueprint: "Plan bleu",
+    "apricot-paper": "Papier abricot",
   },
   de: {
     workspace: "Arbeitsbereich",
@@ -408,6 +415,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "Waldruhe",
     "sunset-coral": "Abendrot-Koralle",
     blueprint: "Blaupause",
+    "apricot-paper": "Aprikosenpapier",
   },
   pt: {
     workspace: "Espaço de trabalho",
@@ -421,6 +429,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "Floresta serena",
     "sunset-coral": "Coral entardecer",
     blueprint: "Projeto técnico",
+    "apricot-paper": "Papel damasco",
   },
   ru: {
     workspace: "Рабочее пространство",
@@ -434,6 +443,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "forest-calm": "Спокойный лес",
     "sunset-coral": "Закатный коралл",
     blueprint: "Чертёж",
+    "apricot-paper": "Абрикосовая бумага",
   },
 };
 
@@ -443,6 +453,10 @@ export function getPaletteLabel(id: PaletteId, locale: Locale = currentLocale): 
 
 const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; description: string }>> = {
   zh: {
+    "illustrated-journal": {
+      name: "插画手账",
+      description: "无框标题、轻盈曲线和随分支变化的双色标签",
+    },
     "xmind-organic": {
       name: "有机导图",
       description: "柔和胶囊主分支 + 无框下划线子主题 + 渐细丝带",
@@ -465,6 +479,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   "zh-TW": {
+    "illustrated-journal": {
+      name: "插畫手帳",
+      description: "無框標題、輕盈曲線和隨分支變化的雙色標籤",
+    },
     "xmind-organic": {
       name: "有機導圖",
       description: "柔和膠囊主分支 + 無框底線子主題 + 漸細絲帶",
@@ -487,6 +505,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   en: {
+    "illustrated-journal": {
+      name: "Illustrated Journal",
+      description: "Open headings, fine curves and two shades of each branch color",
+    },
     "xmind-organic": {
       name: "Organic Map",
       description: "Soft capsule branches, frameless underline subtopics & tapered ribbons",
@@ -509,6 +531,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   ja: {
+    "illustrated-journal": {
+      name: "イラスト手帳",
+      description: "枠なしの見出し、繊細な曲線、枝ごとに濃淡をつけたラベル",
+    },
     "xmind-organic": {
       name: "オーガニックマップ",
       description: "柔らかなカプセル主枝、枠なし下線サブトピック、テーパー曲線",
@@ -531,6 +557,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   ko: {
+    "illustrated-journal": {
+      name: "그림 일기",
+      description: "테두리 없는 제목, 가는 곡선과 가지마다 두 가지 농도의 라벨",
+    },
     "xmind-organic": {
       name: "오가닉 맵",
       description: "부드러운 캡슐 주 가지, 밑줄형 하위 토픽과 테이퍼 리본",
@@ -553,6 +583,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   es: {
+    "illustrated-journal": {
+      name: "Diario ilustrado",
+      description: "Títulos sin marco, curvas finas y dos tonos por rama",
+    },
     "xmind-organic": {
       name: "Mapa orgánico",
       description: "Ramas en cápsula suave, subtemas subrayados sin borde y cintas ahusadas",
@@ -575,6 +609,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   fr: {
+    "illustrated-journal": {
+      name: "Carnet illustré",
+      description: "Titres sans cadre, courbes fines et deux nuances par branche",
+    },
     "xmind-organic": {
       name: "Carte organique",
       description: "Branches capsules douces, sous-thèmes soulignés sans cadre et rubans effilés",
@@ -597,6 +635,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   de: {
+    "illustrated-journal": {
+      name: "Illustratives Journal",
+      description: "Freie Überschriften, feine Kurven und zwei Farbtöne pro Zweig",
+    },
     "xmind-organic": {
       name: "Organische Map",
       description: "Weiche Kapsel-Hauptzweige, rahmenlos unterstrichene Unterthemen & zulaufende Bänder",
@@ -619,6 +661,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   pt: {
+    "illustrated-journal": {
+      name: "Diário ilustrado",
+      description: "Títulos sem moldura, curvas finas e dois tons por ramo",
+    },
     "xmind-organic": {
       name: "Mapa orgânico",
       description: "Ramos em cápsula suave, subtópicos sublinhados sem borda e fitas afuniladas",
@@ -641,6 +687,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   ru: {
+    "illustrated-journal": {
+      name: "Дневник с рисунками",
+      description: "Заголовки без рамок, тонкие линии и два оттенка для каждой ветви",
+    },
     "xmind-organic": {
       name: "Органическая карта",
       description: "Мягкие капсулы ветвей, подчёркнутые подтемы без рамок и плавные ленты",
@@ -673,6 +723,10 @@ export function getSkeletonInfo(
 
 const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: string }>> = {
   zh: {
+    "year-journal": {
+      name: "我的年度手账",
+      description: "用六幅小插画，记录这一年的日常和愿望",
+    },
     "blank-organic": {
       name: "空白有机导图",
       description: "经典 XMind 有机丝带风格，适合自由发散思考",
@@ -731,6 +785,10 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   "zh-TW": {
+    "year-journal": {
+      name: "我的年度手帳",
+      description: "用六幅小插畫，記錄這一年的日常和願望",
+    },
     "blank-organic": {
       name: "空白有機導圖",
       description: "經典 XMind 有機絲帶風格，適合自由發散思考",
@@ -789,6 +847,10 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   en: {
+    "year-journal": {
+      name: "My Year in Moments",
+      description: "Capture everyday memories and wishes in six illustrated branches",
+    },
     "blank-organic": {
       name: "Blank Organic Map",
       description: "Classic organic ribbon style for freeform brainstorming",
@@ -847,6 +909,10 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   ja: {
+    "year-journal": {
+      name: "一年の手帳",
+      description: "6つのイラストとともに、日々の思い出と願いを記録",
+    },
     "blank-organic": {
       name: "空白のオーガニックマップ",
       description: "自由な発想に適したクラシックな有機リボンスタイル",
@@ -905,6 +971,10 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   ko: {
+    "year-journal": {
+      name: "나의 한 해",
+      description: "여섯 가지 그림으로 일상의 추억과 소망을 기록하세요",
+    },
     "blank-organic": {
       name: "빈 오가닉 맵",
       description: "자유로운 브레인스토밍에 어울리는 클래식 오가닉 리본 스타일",
@@ -963,6 +1033,10 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   es: {
+    "year-journal": {
+      name: "Mi año en recuerdos",
+      description: "Recoge recuerdos cotidianos y deseos en seis ramas ilustradas",
+    },
     "blank-organic": {
       name: "Mapa orgánico en blanco",
       description: "Estilo clásico de cinta orgánica para lluvia de ideas libre",
@@ -1021,6 +1095,10 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   fr: {
+    "year-journal": {
+      name: "Mon année en souvenirs",
+      description: "Gardez une trace de vos souvenirs et de vos souhaits sur six branches illustrées",
+    },
     "blank-organic": {
       name: "Carte organique vierge",
       description: "Style ruban organique classique pour le brainstorming libre",
@@ -1079,6 +1157,10 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   de: {
+    "year-journal": {
+      name: "Mein Jahresjournal",
+      description: "Sechs illustrierte Zweige für Erinnerungen und Wünsche",
+    },
     "blank-organic": {
       name: "Leere organische Map",
       description: "Klassischer organischer Bandstil für freies Brainstorming",
@@ -1137,6 +1219,10 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   pt: {
+    "year-journal": {
+      name: "Meu ano em momentos",
+      description: "Registre lembranças do cotidiano e desejos em seis ramos ilustrados",
+    },
     "blank-organic": {
       name: "Mapa orgânico em branco",
       description: "Estilo clássico de fita orgânica para brainstorming livre",
@@ -1195,6 +1281,10 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   ru: {
+    "year-journal": {
+      name: "Мой год в дневнике",
+      description: "Сохраните воспоминания и мечты на шести ветвях с иллюстрациями",
+    },
     "blank-organic": {
       name: "Пустая органическая карта",
       description: "Классический органический стиль лент для свободного мозгового штурма",

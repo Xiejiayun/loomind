@@ -11,6 +11,9 @@ export interface DepthStyleToken {
   underlineMode: boolean;
   softFillAlpha: number; // 0..1
   shadow: "none" | "soft" | "elevated";
+  surface?: "bare" | "tinted";
+  lineWidth?: number;
+  minHeight?: number;
 }
 
 export interface SkeletonSpec {
@@ -21,6 +24,11 @@ export interface SkeletonSpec {
   depth0: DepthStyleToken;
   depth1: DepthStyleToken;
   depth2Plus: DepthStyleToken;
+  depth3Plus?: DepthStyleToken;
+  illustrations?: "journal";
+  fanRootEdges?: boolean;
+  rootLevelGap?: number;
+  rootBranchGap?: number;
   levelGap: number;
   siblingGap: number;
 }
@@ -30,11 +38,13 @@ export interface PaletteSpec {
   name: string;
   isDark: boolean;
   neonGlow?: boolean;
+  showGrid?: boolean;
   canvasBg: string; // 8-digit hex
   rootFill: string;
   rootText: string;
   rootStroke: string;
   branches: string[]; // 8-digit hex rainbow colors
+  branchTones?: Record<string, { ink: string; pigment: string }>;
   cardBg: string;
   cardBorder: string;
   textPrimary: string;

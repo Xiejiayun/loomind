@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import type { InlineAsset, MindmapDocument, MindmapTopic } from "./document.js";
+import { PALETTE_IDS, SKELETON_IDS, type InlineAsset, type MindmapDocument, type MindmapTopic } from "./document.js";
 import { PitchDeckV2Schema, PitchMeetingSchema } from "../pitch/schema.js";
 import { TopicCitationSchema } from "./citation-schema.js";
 export { TopicCitationSchema } from "./citation-schema.js";
@@ -40,27 +40,8 @@ export const TopicShapeSchema = z.enum([
   "cloud",
 ]);
 
-export const SkeletonIdSchema = z.enum([
-  "xmind-organic",
-  "classic-cards",
-  "minimal-pill",
-  "editorial-underline",
-  "technical-elbow",
-]);
-
-export const PaletteIdSchema = z.enum([
-  "xmind-rainbow",
-  "aurora",
-  "warm-paper",
-  "midnight-neon",
-  "obsidian-gold",
-  "minimal-ink",
-  "workspace",
-  "prism-vibrant",
-  "forest-calm",
-  "sunset-coral",
-  "blueprint",
-]);
+export const SkeletonIdSchema = z.enum(SKELETON_IDS);
+export const PaletteIdSchema = z.enum(PALETTE_IDS);
 
 export const RichTextMarkSchema = z.object({
   type: z.enum(["bold", "italic", "strike", "code", "textStyle", "highlight", "link"]),
@@ -292,6 +273,7 @@ export const MindmapThemeConfigSchema = z.object({
   paletteId: PaletteIdSchema,
   handdrawn: z.boolean(),
   rainbowBranches: z.boolean(),
+  showIllustrations: z.boolean().optional(),
   canvasColor: HexColorSchema.optional(),
   branchColors: z.array(HexColorSchema).min(1).max(64).optional(),
   topicStyles: z.object({ centralTopic: topicThemeStyle, mainTopic: topicThemeStyle, subTopic: topicThemeStyle,

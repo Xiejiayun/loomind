@@ -1,3 +1,4 @@
+import { PALETTE_IDS, SKELETON_IDS } from "./document.js";
 import type {
   EvidenceBinding,
   InlineAsset,
@@ -59,27 +60,8 @@ const SHAPES = new Set([
   "cloud",
 ]);
 
-const SKELETONS = new Set([
-  "xmind-organic",
-  "classic-cards",
-  "minimal-pill",
-  "editorial-underline",
-  "technical-elbow",
-]);
-
-const PALETTES = new Set([
-  "xmind-rainbow",
-  "aurora",
-  "warm-paper",
-  "midnight-neon",
-  "obsidian-gold",
-  "minimal-ink",
-  "workspace",
-  "prism-vibrant",
-  "forest-calm",
-  "sunset-coral",
-  "blueprint",
-]);
+const SKELETONS = new Set<string>(SKELETON_IDS);
+const PALETTES = new Set<string>(PALETTE_IDS);
 
 const MARK_TYPES = new Set(["bold", "italic", "strike", "code", "textStyle", "highlight", "link"]);
 const STROKE_DASHES = new Set(["solid", "dashed", "dotted"]);
@@ -1219,6 +1201,10 @@ function parseThemeConfig(v: unknown, partial: boolean): Result<MindmapThemeConf
     return INVALID;
   }
 
+  if (Object.hasOwn(v, "showIllustrations")) {
+    matched += 1;
+    if (v.showIllustrations !== undefined && typeof v.showIllustrations !== "boolean") return INVALID;
+  }
   if (Object.hasOwn(v, "canvasColor")) {
     matched += 1;
     if (v.canvasColor !== undefined && !isValidHex8(v.canvasColor)) return INVALID;
@@ -1267,6 +1253,7 @@ function parseThemeConfig(v: unknown, partial: boolean): Result<MindmapThemeConf
     if (v.paletteId !== undefined) out.paletteId = v.paletteId;
     if (v.handdrawn !== undefined) out.handdrawn = v.handdrawn;
     if (v.rainbowBranches !== undefined) out.rainbowBranches = v.rainbowBranches;
+    if (v.showIllustrations !== undefined) out.showIllustrations = v.showIllustrations;
     if (v.canvasColor !== undefined) out.canvasColor = v.canvasColor;
     if (v.branchColors !== undefined) out.branchColors = v.branchColors;
     if (topicStylesOut !== undefined) out.topicStyles = topicStylesOut;

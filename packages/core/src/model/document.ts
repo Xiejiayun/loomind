@@ -21,25 +21,16 @@ export type TopicShape =
   | "hexagon"
   | "cloud";
 
-export type SkeletonId =
-  | "xmind-organic"
-  | "classic-cards"
-  | "minimal-pill"
-  | "editorial-underline"
-  | "technical-elbow";
+export const SKELETON_IDS = [
+  "xmind-organic", "classic-cards", "minimal-pill", "editorial-underline", "technical-elbow", "illustrated-journal",
+] as const;
+export type SkeletonId = (typeof SKELETON_IDS)[number];
 
-export type PaletteId =
-  | "xmind-rainbow"
-  | "aurora"
-  | "warm-paper"
-  | "midnight-neon"
-  | "obsidian-gold"
-  | "minimal-ink"
-  | "workspace"
-  | "prism-vibrant"
-  | "forest-calm"
-  | "sunset-coral"
-  | "blueprint";
+export const PALETTE_IDS = [
+  "xmind-rainbow", "aurora", "warm-paper", "midnight-neon", "obsidian-gold", "minimal-ink",
+  "workspace", "prism-vibrant", "forest-calm", "sunset-coral", "blueprint", "apricot-paper",
+] as const;
+export type PaletteId = (typeof PALETTE_IDS)[number];
 
 export interface RichTextMark {
   type: "bold" | "italic" | "strike" | "code" | "textStyle" | "highlight" | "link";
@@ -243,6 +234,7 @@ export interface MindmapThemeConfig {
   paletteId: PaletteId;
   handdrawn: boolean;
   rainbowBranches: boolean;
+  showIllustrations?: boolean;
   canvasColor?: string;
   branchColors?: string[];
   topicStyles?: Partial<Record<TopicThemeRole, TopicThemeStyle>>;

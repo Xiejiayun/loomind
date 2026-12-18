@@ -8,6 +8,7 @@ import {
   type PaletteId,
   type SkeletonId,
 } from "../model/document.js";
+import { JOURNAL_THEME } from "./presets.js";
 
 export interface MindmapTemplate {
   id: string;
@@ -17,6 +18,15 @@ export interface MindmapTemplate {
   skeletonId: SkeletonId;
   paletteId: PaletteId;
   create: () => MindmapDocument;
+}
+
+function journalBranch(id: string, title: string, direction: "left" | "right", groups: [string, string, string][]) {
+  return createTopic(id, title, {
+    direction,
+    children: groups.map(([group, first, second], index) => createTopic(`${id}-${index}`, group, {
+      children: [createTopic(`${id}-${index}-a`, first), createTopic(`${id}-${index}-b`, second)],
+    })),
+  });
 }
 
 export const TEMPLATES: MindmapTemplate[] = [
@@ -52,6 +62,50 @@ export const TEMPLATES: MindmapTemplate[] = [
         ],
         { skeletonId: "xmind-organic", paletteId: "workspace", rainbowBranches: true, handdrawn: false },
       ),
+  },
+  {
+    id: "year-journal",
+    name: "我的年度手账",
+    description: "用六幅小插画，记录这一年的日常和愿望",
+    structure: "mindmap",
+    skeletonId: JOURNAL_THEME.skeletonId,
+    paletteId: JOURNAL_THEME.paletteId,
+    create: () => createDocument([
+      createSheet("journal", "我的年度手账", createTopic("year", "这一年的小事", {
+        children: [
+          journalBranch("dates", "明年的约定", "left", [
+            ["春天去看花", "标出樱花开放的周末", "给爸妈留两张车票"],
+            ["夏天去海边", "学会一首吉他曲", "带上那台旧相机"],
+            ["秋天办画展", "挑出最喜欢的十张", "邀请一起画画的朋友"],
+          ]),
+          journalBranch("coffee", "周日早餐", "left", [
+            ["第一次烤面包", "酵母终于醒了", "留一半给楼下邻居"],
+            ["学会手冲", "试了三种豆子", "最喜欢淡淡的果香"],
+            ["多摆一把椅子", "朋友带来了果酱", "一直聊到午后"],
+          ]),
+          journalBranch("letters", "远方来信", "left", [
+            ["三月的明信片", "邮票上有一只白鹭", "背面是朋友的新地址"],
+            ["写给老同学", "夹了一张毕业照", "约好冬天再见"],
+            ["寄给未来的我", "记下现在的愿望", "下个生日再拆开"],
+          ]),
+          journalBranch("work", "新工作", "right", [
+            ["搬到窗边", "第一天带错了门卡", "午休发现屋顶花园"],
+            ["自己的小项目", "画满了一本草稿纸", "第一次收到用户来信"],
+            ["认识好搭档", "周五一起梳理难题", "学会了开口求助"],
+          ]),
+          journalBranch("photos", "街角旅行", "right", [
+            ["沿河散步", "拍到清晨第一班船", "发现桥下的小书店"],
+            ["雨天的老街", "躲进一间唱片行", "买到儿时听过的歌"],
+            ["留下一本相册", "每月选一张照片", "在背面写下当天的事"],
+          ]),
+          journalBranch("habits", "小小习惯", "right", [
+            ["窗台种薄荷", "从两片叶子开始", "摘了一把泡柠檬茶"],
+            ["睡前读几页", "把手机放在客厅", "在书签上记一句话"],
+            ["周末留白", "空出半天不做安排", "偶尔只听雨声"],
+          ]),
+        ],
+      })),
+    ], JOURNAL_THEME),
   },
   {
     id: "quarterly-okr",

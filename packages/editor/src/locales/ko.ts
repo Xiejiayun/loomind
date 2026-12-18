@@ -145,6 +145,8 @@ export const overrides: DeepPartial<EditorMessages> = {
     spacingCompact: "좁게",
     spacingBalanced: "보통",
     spacingSpacious: "넓게",
+    themePresets: "테마 프리셋",
+    showIllustrations: "테마 일러스트 표시",
     skeleton: "시각적 골격",
     palette: "색상 팔레트",
     styleSwitches: "스타일 옵션",

@@ -11,9 +11,11 @@ import type {
   TopicStyleOverride,
 } from "../model/document.js";
 import { findTopicLocation } from "../store/reducer.js";
+import { resolveTopicAppearance } from "../theme/appearance.js";
+import { resolveIllustration } from "../theme/illustrations.js";
 import { getThemePalette } from "../theme/palettes.js";
-import { getSkeleton } from "../theme/skeletons.js";
-import { compositeHexOverBg, isDarkFill, mixHexWithAlpha, type DepthStyleToken } from "../theme/tokens.js";
+import { getDepthToken, getSkeleton } from "../theme/skeletons.js";
+import { mixHexWithAlpha, type DepthStyleToken } from "../theme/tokens.js";
 import { CALLOUT_GAP, measureTopicBox } from "./box-anatomy.js";
 import {
   attachEdgeLabel,
@@ -151,20 +153,16 @@ interface MeasureCacheEntry {
   measurement: NodeMeasurement;
 }
 
-interface DefaultNodePreset {
-  accentColor: string;
-  fillColor: string;
-  strokeColor: string;
-  strokeWidth: number;
-  textColor: string;
-  fontSize: number;
-  fontWeight: 400 | 500 | 600 | 700;
-  paddingX: number;
-  paddingY: number;
-  cornerRadius: number;
-  shape: Exclude<TopicShape, "auto">;
-  underlineMode: boolean;
-  isDarkBg: boolean;
+function restyleNode(previous: LayoutNode, appearance: ReturnType<typeof resolveTopicAppearance>, stats: TopicStats): LayoutNode | null {
+  if (
+    appearance.underlineMode !== previous.underlineMode ||
+    appearance.accentColor !== previous.accentColor ||
+    appearance.lineKind !== previous.lineKind ||
+    appearance.lineWidth !== previous.lineWidth
+  ) return null;
+  const next = { ...previous, ...appearance, taskSummary: stats.taskSummary, hiddenCount: stats.hiddenCount };
+  if (!appearance.strokeDash) delete next.strokeDash;
+  return next;
 }
 
 function isPlainMeasureTopic(topic: MindmapTopic): boolean {
@@ -287,6 +285,7 @@ export class LayoutEngine {
       prevSnap.theme.paletteId !== mergedTheme.paletteId ||
       prevSnap.theme.handdrawn !== mergedTheme.handdrawn ||
       prevSnap.theme.rainbowBranches !== mergedTheme.rainbowBranches ||
+      prevSnap.theme.showIllustrations !== mergedTheme.showIllustrations ||
       prevSnap.theme.topicStyles !== mergedTheme.topicStyles ||
       prevSnap.theme.canvasColor !== mergedTheme.canvasColor ||
       prevSnap.theme.branchColors !== mergedTheme.branchColors
@@ -362,13 +361,6 @@ export class LayoutEngine {
     }
 
     const { skeleton, palette, theme, stats, measurements } = prevSnap;
-    const tokenForDepth = (depth: number): DepthStyleToken =>
-      depth === 0 ? skeleton.depth0 : depth === 1 ? skeleton.depth1 : skeleton.depth2Plus;
-    const branchCount = palette.branches.length;
-    const rainbow = theme.rainbowBranches;
-    const hasTopicStyles = Boolean(theme.topicStyles);
-    const neonGlow = palette.neonGlow;
-
     const updatedNodes = new Map<string, LayoutNode>();
     for (const [id, source] of changedTopics) {
       // If a topic inherits or propagates line styles to children, fall back to full layout so descendants update.
@@ -389,8 +381,11 @@ export class LayoutEngine {
         // Defer themed role-preset merging to full layout for exact parity.
         return null;
       }
-      const token = tokenForDepth(st.depth);
-      const nextM = measureTopicBox(source, token, this.measurer, st.taskSummary !== undefined);
+      const token = getDepthToken(skeleton, st.depth);
+      const role = st.depth === 0 ? "centralTopic" : st.depth === 1 ? "mainTopic" : "subTopic";
+      const illustration = resolveIllustration(skeleton, theme, source, role, st.branchIndex);
+      if (illustration !== prevM.illustration) return null;
+      const nextM = measureTopicBox(source, token, this.measurer, st.taskSummary !== undefined, { illustration });
       if (
         nextM.width !== prevM.width ||
         nextM.height !== prevM.height ||
@@ -401,89 +396,9 @@ export class LayoutEngine {
       ) {
         return null;
       }
-      const branchColor = source.style?.lineColor ?? (rainbow
-        ? palette.branches[st.branchIndex % branchCount]
-        : palette.branches[0]);
-      const accentColor = st.depth === 0 ? palette.rootStroke : branchColor;
-      const shape: Exclude<TopicShape, "auto"> =
-        source.shape && source.shape !== "auto" ? source.shape : token.shape;
-      const explicitNonUnderline = Boolean(
-        source.shape && source.shape !== "auto" && source.shape !== "underline",
-      );
-      const underlineMode = shape === "underline" || (source.shape === undefined && token.underlineMode);
-      if (
-        underlineMode !== prevNode.underlineMode ||
-        accentColor !== prevNode.accentColor ||
-        source.style?.lineKind !== prevNode.lineKind ||
-        source.style?.lineWidth !== prevNode.lineWidth
-      ) {
-        return null;
-      }
-      const defaultFill =
-        st.depth === 0
-          ? palette.rootFill
-          : underlineMode
-            ? "#00000000"
-            : token.softFillAlpha > 0
-              ? mixHexWithAlpha(branchColor, token.softFillAlpha)
-              : explicitNonUnderline
-                ? mixHexWithAlpha(branchColor, palette.isDark ? 0.22 : 0.12)
-                : palette.cardBg;
-      const defaultStrokeWidth =
-        explicitNonUnderline && token.strokeWidth === 0
-          ? shape === "capsule" || shape === "diamond" || shape === "hexagon" || shape === "cloud"
-            ? 1.6
-            : 1.2
-          : explicitNonUnderline && token.underlineMode
-            ? 1.5
-            : token.strokeWidth;
-      const defaultStroke =
-        st.depth === 0
-          ? palette.rootStroke
-          : underlineMode
-            ? branchColor
-            : defaultStrokeWidth > 0
-              ? branchColor
-              : palette.cardBorder;
-      const shapeCornerRadius =
-        source.shape && source.shape !== "auto"
-          ? shape === "rounded"
-            ? 6
-            : shape === "capsule"
-              ? 18
-              : shape === "pill"
-                ? 9999
-                : 0
-          : token.cornerRadius;
-      const pattern = source.style?.fillPattern;
-      const effectiveFill = pattern === "none" ? "#00000000" : source.style?.fillColor ?? (pattern ? branchColor : defaultFill);
-      const effectiveBg = underlineMode
-        ? palette.canvasBg
-        : compositeHexOverBg(effectiveFill, palette.canvasBg);
-      const isDarkBg = isDarkFill(effectiveBg);
-      const defaultText = isDarkBg
-        ? "#FFFFFFFF"
-        : palette.isDark
-          ? "#0F172AFF"
-          : palette.textPrimary;
-
-      const nextNode: LayoutNode = {
-        ...prevNode,
-        fillColor: effectiveFill,
-        strokeColor: source.style?.strokeColor ?? defaultStroke,
-        strokeWidth: source.style?.strokeWidth ?? (neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
-        textColor: source.style?.textColor ?? defaultText,
-        fontSize: source.style?.fontSize ?? token.fontSize,
-        fontWeight: source.style?.fontWeight ?? token.fontWeight,
-        fontFamily: source.style?.fontFamily,
-        fillPattern: pattern,
-        flatStyle: Boolean(hasTopicStyles || pattern),
-        cornerRadius: source.style?.cornerRadius ?? shapeCornerRadius,
-        shape,
-        isDarkBg,
-      };
-      if (source.style?.strokeDash) nextNode.strokeDash = source.style.strokeDash;
-      else delete nextNode.strokeDash;
+      const appearance = resolveTopicAppearance(token, palette, theme, st.depth, st.branchIndex, source);
+      const nextNode = restyleNode(prevNode, appearance, st);
+      if (!nextNode) return null;
       updatedNodes.set(id, nextNode);
     }
 
@@ -587,8 +502,7 @@ export class LayoutEngine {
     const measurements = new Map<string, NodeMeasurement>();
     const edgeLabels = new Map<string, string>();
     const edgeLabelSizes = new Map<string, MeasuredEdgeLabel>();
-    const tokenForDepth = (depth: number): DepthStyleToken =>
-      depth === 0 ? skeleton.depth0 : depth === 1 ? skeleton.depth1 : skeleton.depth2Plus;
+    const tokenForDepth = (depth: number) => getDepthToken(skeleton, depth);
 
     const styledTopics = new Map<string, MindmapTopic>();
     const topicStyles = theme.topicStyles;
@@ -621,6 +535,7 @@ export class LayoutEngine {
       const st = stats.get(topic.id)!;
       const token = tokenForDepth(st.depth);
       const hasTaskSummary = st.taskSummary !== undefined;
+      const illustration = resolveIllustration(skeleton, theme, topic, role, st.branchIndex);
       const cached = measureCache.get(topic.id);
 
       if (isPlainMeasureTopic(topic)) {
@@ -630,11 +545,12 @@ export class LayoutEngine {
           cached.isPlain &&
           cached.token === token &&
           cached.hasTaskSummary === hasTaskSummary &&
+          cached.measurement.illustration === illustration &&
           cached.titleText === titleText
         ) {
           measurements.set(topic.id, cached.measurement);
         } else {
-          const m = measureTopicBox(topic, token, measurer, hasTaskSummary);
+          const m = measureTopicBox(topic, token, measurer, hasTaskSummary, { illustration });
           measureCache.set(topic.id, {
             isPlain: true,
             titleText,
@@ -647,10 +563,10 @@ export class LayoutEngine {
         }
       } else {
         const hash = topicMeasureHash(topic, token, hasTaskSummary);
-        if (cached && !cached.isPlain && cached.hash === hash) {
+        if (cached && !cached.isPlain && cached.token === token && cached.hash === hash && cached.measurement.illustration === illustration) {
           measurements.set(topic.id, cached.measurement);
         } else {
-          const m = measureTopicBox(topic, token, measurer, hasTaskSummary);
+          const m = measureTopicBox(topic, token, measurer, hasTaskSummary, { illustration });
           measureCache.set(topic.id, {
             isPlain: false,
             titleText: "",
@@ -725,6 +641,7 @@ export class LayoutEngine {
       prevSnap.theme.paletteId === theme.paletteId &&
       prevSnap.theme.handdrawn === theme.handdrawn &&
       prevSnap.theme.rainbowBranches === theme.rainbowBranches &&
+      prevSnap.theme.showIllustrations === theme.showIllustrations &&
       prevSnap.theme.topicStyles === theme.topicStyles &&
       prevSnap.sheet.boundaries === sheet.boundaries &&
       prevSnap.sheet.summaries === sheet.summaries &&
@@ -751,6 +668,7 @@ export class LayoutEngine {
           !prevTopic ||
           !topic ||
           prevTopic.edgeLabel !== topic.edgeLabel ||
+          (topic.children.length > 0 && prevTopic.style?.lineWidth !== topic.style?.lineWidth) ||
           prevM.width !== nextM.width ||
           prevM.height !== nextM.height ||
           prevM.contentWidth !== nextM.contentWidth ||
@@ -777,6 +695,7 @@ export class LayoutEngine {
             !prevM ||
             !prevTopic ||
             !nextTopic ||
+            prevM.illustration !== nextM.illustration ||
             prevM.width !== nextM.width ||
             prevM.height !== nextM.height ||
             prevTopic.children.length !== nextTopic.children.length ||
@@ -810,103 +729,19 @@ export class LayoutEngine {
           }
         }
         const nextNodes = new Map(prevSnap.result.nodes);
-        const branchCount = palette.branches.length;
-        const rainbow = theme.rainbowBranches;
-        const hasTopicStyles = Boolean(theme.topicStyles);
         const hasStyledTopics = styledTopics.size > 0;
-        const neonGlow = palette.neonGlow;
         let invalidatedEdgeOrColor = false;
         for (const id of affectedIds) {
           const prevNode = prevSnap.result.nodes.get(id)!;
           const source = topicById.get(id)!;
           const topic = hasStyledTopics ? (styledTopics.get(id) ?? source) : source;
           const st = stats.get(id)!;
-          const token = tokenForDepth(st.depth);
-          const branchColor = topic.style?.lineColor ?? (rainbow
-            ? palette.branches[st.branchIndex % branchCount]
-            : palette.branches[0]);
-          const accentColor = st.depth === 0 ? palette.rootStroke : branchColor;
-          const shape: Exclude<TopicShape, "auto"> =
-            topic.shape && topic.shape !== "auto" ? topic.shape : token.shape;
-          const explicitNonUnderline = Boolean(
-            topic.shape && topic.shape !== "auto" && topic.shape !== "underline",
-          );
-          const underlineMode = shape === "underline" || (topic.shape === undefined && token.underlineMode);
-          if (
-            underlineMode !== prevNode.underlineMode ||
-            accentColor !== prevNode.accentColor ||
-            topic.style?.lineKind !== prevNode.lineKind ||
-            topic.style?.lineWidth !== prevNode.lineWidth
-          ) {
+          const appearance = resolveTopicAppearance(tokenForDepth(st.depth), palette, theme, st.depth, st.branchIndex, topic);
+          const nextNode = restyleNode(prevNode, appearance, st);
+          if (!nextNode || nextNode.illustration !== measurements.get(id)?.illustration) {
             invalidatedEdgeOrColor = true;
             break;
           }
-          const defaultFill =
-            st.depth === 0
-              ? palette.rootFill
-              : underlineMode
-                ? "#00000000"
-                : token.softFillAlpha > 0
-                  ? mixHexWithAlpha(branchColor, token.softFillAlpha)
-                  : explicitNonUnderline
-                    ? mixHexWithAlpha(branchColor, palette.isDark ? 0.22 : 0.12)
-                    : palette.cardBg;
-          const defaultStrokeWidth =
-            explicitNonUnderline && token.strokeWidth === 0
-              ? shape === "capsule" || shape === "diamond" || shape === "hexagon" || shape === "cloud"
-                ? 1.6
-                : 1.2
-              : explicitNonUnderline && token.underlineMode
-                ? 1.5
-                : token.strokeWidth;
-          const defaultStroke =
-            st.depth === 0
-              ? palette.rootStroke
-              : underlineMode
-                ? branchColor
-                : defaultStrokeWidth > 0
-                  ? branchColor
-                  : palette.cardBorder;
-          const shapeCornerRadius =
-            topic.shape && topic.shape !== "auto"
-              ? shape === "rounded"
-                ? 6
-                : shape === "capsule"
-                  ? 18
-                  : shape === "pill"
-                    ? 9999
-                    : 0
-              : token.cornerRadius;
-          const pattern = topic.style?.fillPattern;
-          const effectiveFill = pattern === "none" ? "#00000000" : topic.style?.fillColor ?? (pattern ? branchColor : defaultFill);
-          const effectiveBg = underlineMode
-            ? palette.canvasBg
-            : compositeHexOverBg(effectiveFill, palette.canvasBg);
-          const isDarkBg = isDarkFill(effectiveBg);
-          const defaultText = isDarkBg
-            ? "#FFFFFFFF"
-            : palette.isDark
-              ? "#0F172AFF"
-              : palette.textPrimary;
-          const nextNode: LayoutNode = {
-            ...prevNode,
-            fillColor: effectiveFill,
-            strokeColor: topic.style?.strokeColor ?? defaultStroke,
-            strokeWidth: topic.style?.strokeWidth ?? (neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
-            textColor: topic.style?.textColor ?? defaultText,
-            fontSize: topic.style?.fontSize ?? token.fontSize,
-            fontWeight: topic.style?.fontWeight ?? token.fontWeight,
-            fontFamily: topic.style?.fontFamily,
-            fillPattern: pattern,
-            flatStyle: Boolean(hasTopicStyles || pattern),
-            cornerRadius: topic.style?.cornerRadius ?? shapeCornerRadius,
-            shape,
-            isDarkBg,
-            taskSummary: st.taskSummary,
-            hiddenCount: st.hiddenCount,
-          };
-          if (topic.style?.strokeDash) nextNode.strokeDash = topic.style.strokeDash;
-          else delete nextNode.strokeDash;
           nextNodes.set(id, nextNode);
         }
         if (!invalidatedEdgeOrColor) {
@@ -949,62 +784,12 @@ export class LayoutEngine {
 
     // Precompute default node style presets per (depthBucket, branchColorSlot) once per layout pass.
     const branchCount = palette.branches.length;
-    const rainbow = theme.rainbowBranches;
-    const buildPreset = (depthBucket: 0 | 1 | 2, branchSlot: number): DefaultNodePreset => {
-      const token = depthBucket === 0 ? skeleton.depth0 : depthBucket === 1 ? skeleton.depth1 : skeleton.depth2Plus;
-      const branchColor = rainbow ? palette.branches[branchSlot] : palette.branches[0];
-      const accentColor = depthBucket === 0 ? palette.rootStroke : branchColor;
-      const shape = token.shape;
-      const underlineMode = shape === "underline" || token.underlineMode;
-      const fillColor =
-        depthBucket === 0
-          ? palette.rootFill
-          : underlineMode
-            ? "#00000000"
-            : token.softFillAlpha > 0
-              ? mixHexWithAlpha(branchColor, token.softFillAlpha)
-              : palette.cardBg;
-      const strokeWidth = palette.neonGlow && depthBucket === 0 ? 2 : token.strokeWidth;
-      const strokeColor =
-        depthBucket === 0
-          ? palette.rootStroke
-          : underlineMode
-            ? branchColor
-            : token.strokeWidth > 0
-              ? branchColor
-              : palette.cardBorder;
-      const effectiveBg = underlineMode
-        ? palette.canvasBg
-        : compositeHexOverBg(fillColor, palette.canvasBg);
-      const isDarkBg = isDarkFill(effectiveBg);
-      const textColor = isDarkBg ? "#FFFFFFFF" : palette.isDark ? "#0F172AFF" : palette.textPrimary;
-      return {
-        accentColor,
-        fillColor,
-        strokeColor,
-        strokeWidth,
-        textColor,
-        fontSize: token.fontSize,
-        fontWeight: token.fontWeight,
-        paddingX: token.paddingX,
-        paddingY: token.paddingY,
-        cornerRadius: token.cornerRadius,
-        shape,
-        underlineMode,
-        isDarkBg,
-      };
-    };
-
-    const preset0 = buildPreset(0, 0);
-    const presets1 = new Array<DefaultNodePreset>(branchCount);
-    const presets2 = new Array<DefaultNodePreset>(branchCount);
-    for (let i = 0; i < branchCount; i++) {
-      presets1[i] = buildPreset(1, i);
-      presets2[i] = buildPreset(2, i);
-    }
-    const hasTopicStyles = Boolean(theme.topicStyles);
+    const preset0 = resolveTopicAppearance(skeleton.depth0, palette, theme, 0, 0);
+    const buildPresets = (depth: number) => palette.branches.map((_, slot) =>
+      resolveTopicAppearance(tokenForDepth(depth), palette, theme, depth, slot));
+    const presets = [[preset0], buildPresets(1), buildPresets(2)];
+    if (skeleton.depth3Plus) presets.push(buildPresets(3));
     const hasStyledTopics = styledTopics.size > 0;
-    const neonGlow = palette.neonGlow;
 
     const makeLayoutNode = (
       source: MindmapTopic,
@@ -1017,126 +802,9 @@ export class LayoutEngine {
       const m = measurements.get(topic.id)!;
 
       // Fast path for unstyled default topics (95%+ of nodes): O(1) preset lookup, zero color math.
-      if (topic.shape === undefined && topic.style === undefined) {
-        const preset =
-          st.depth === 0
-            ? preset0
-            : st.depth === 1
-              ? presets1[st.branchIndex % branchCount]
-              : presets2[st.branchIndex % branchCount];
-        const hasCallout = m.calloutHeight > 0;
-        const box: LayoutBox = { x, y, width: m.width, height: m.height };
-        const contentOffsetX = hasCallout ? Math.round((m.width - m.contentWidth) * 0.5) : 0;
-        const contentBox: LayoutBox = hasCallout
-          ? { x: x + contentOffsetX, y: y + m.calloutHeight + CALLOUT_GAP, width: m.contentWidth, height: m.contentHeight }
-          : box;
-        const calloutBox: LayoutBox | undefined = hasCallout
-          ? {
-              x: x + Math.round((m.width - m.calloutWidth) * 0.5),
-              y,
-              width: m.calloutWidth,
-              height: m.calloutHeight,
-            }
-          : undefined;
-
-        return {
-          id: topic.id,
-          depth: st.depth,
-          branchIndex: st.branchIndex,
-          side,
-          box,
-          contentBox,
-          accentColor: preset.accentColor,
-          fillColor: preset.fillColor,
-          strokeColor: preset.strokeColor,
-          strokeWidth: preset.strokeWidth,
-          textColor: preset.textColor,
-          fontSize: preset.fontSize,
-          fontWeight: preset.fontWeight,
-          fontFamily: undefined,
-          fillPattern: undefined,
-          lineKind: undefined,
-          lineWidth: undefined,
-          flatStyle: hasTopicStyles,
-          paddingX: preset.paddingX,
-          paddingY: preset.paddingY,
-          cornerRadius: preset.cornerRadius,
-          shape: preset.shape,
-          underlineMode: preset.underlineMode,
-          isDarkBg: preset.isDarkBg,
-          neonGlow,
-          handdrawnSeed: this.getTopicSeed(topic.id),
-          taskSummary: st.taskSummary,
-          hiddenCount: st.hiddenCount,
-          calloutBox,
-        };
-      }
-
-      const token = tokenForDepth(st.depth);
-      const branchColor = topic.style?.lineColor ?? (rainbow
-        ? palette.branches[st.branchIndex % branchCount]
-        : palette.branches[0]);
-      const accentColor = st.depth === 0 ? palette.rootStroke : branchColor;
-
-      const shape: Exclude<TopicShape, "auto"> =
-        topic.shape && topic.shape !== "auto" ? topic.shape : token.shape;
-      const explicitNonUnderline = Boolean(
-        topic.shape && topic.shape !== "auto" && topic.shape !== "underline",
-      );
-      const underlineMode = shape === "underline" || (topic.shape === undefined && token.underlineMode);
-
-      const defaultFill =
-        st.depth === 0
-          ? palette.rootFill
-          : underlineMode
-            ? "#00000000"
-            : token.softFillAlpha > 0
-              ? mixHexWithAlpha(branchColor, token.softFillAlpha)
-              : explicitNonUnderline
-                ? mixHexWithAlpha(branchColor, palette.isDark ? 0.22 : 0.12)
-                : palette.cardBg;
-
-      const defaultStrokeWidth =
-        explicitNonUnderline && token.strokeWidth === 0
-          ? shape === "capsule" || shape === "diamond" || shape === "hexagon" || shape === "cloud"
-            ? 1.6
-            : 1.2
-          : explicitNonUnderline && token.underlineMode
-            ? 1.5
-            : token.strokeWidth;
-
-      const defaultStroke =
-        st.depth === 0
-          ? palette.rootStroke
-          : underlineMode
-            ? branchColor
-            : defaultStrokeWidth > 0
-              ? branchColor
-              : palette.cardBorder;
-
-      const shapeCornerRadius =
-        topic.shape && topic.shape !== "auto"
-          ? shape === "rounded"
-            ? 6
-            : shape === "capsule"
-              ? 18
-              : shape === "pill"
-                ? 9999
-                : 0
-          : token.cornerRadius;
-
-      const pattern = topic.style?.fillPattern;
-      const effectiveFill = pattern === "none" ? "#00000000" : topic.style?.fillColor ?? (pattern ? branchColor : defaultFill);
-      const effectiveBg = underlineMode
-        ? palette.canvasBg
-        : compositeHexOverBg(effectiveFill, palette.canvasBg);
-      const isDarkBg = isDarkFill(effectiveBg);
-      const defaultText = isDarkBg
-        ? "#FFFFFFFF"
-        : palette.isDark
-          ? "#0F172AFF"
-          : palette.textPrimary;
-
+      const appearance = topic.shape === undefined && topic.style === undefined
+        ? presets[Math.min(st.depth, presets.length - 1)][st.branchIndex % branchCount]
+        : resolveTopicAppearance(tokenForDepth(st.depth), palette, theme, st.depth, st.branchIndex, topic);
       const hasCallout = m.calloutHeight > 0;
       const box: LayoutBox = { x, y, width: m.width, height: m.height };
       const contentOffsetX = hasCallout ? Math.round((m.width - m.contentWidth) * 0.5) : 0;
@@ -1159,26 +827,8 @@ export class LayoutEngine {
         side,
         box,
         contentBox,
-        accentColor,
-        fillColor: effectiveFill,
-        strokeColor: topic.style?.strokeColor ?? defaultStroke,
-        strokeWidth: topic.style?.strokeWidth ?? (neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
-        ...(topic.style?.strokeDash ? { strokeDash: topic.style.strokeDash } : {}),
-        textColor: topic.style?.textColor ?? defaultText,
-        fontSize: topic.style?.fontSize ?? token.fontSize,
-        fontWeight: topic.style?.fontWeight ?? token.fontWeight,
-        fontFamily: topic.style?.fontFamily,
-        fillPattern: pattern,
-        lineKind: topic.style?.lineKind,
-        lineWidth: topic.style?.lineWidth,
-        flatStyle: Boolean(hasTopicStyles || pattern),
-        paddingX: token.paddingX,
-        paddingY: token.paddingY,
-        cornerRadius: topic.style?.cornerRadius ?? shapeCornerRadius,
-        shape,
-        underlineMode,
-        isDarkBg,
-        neonGlow,
+        ...appearance,
+        illustration: m.illustration,
         handdrawnSeed: this.getTopicSeed(topic.id),
         taskSummary: st.taskSummary,
         hiddenCount: st.hiddenCount,
@@ -1227,14 +877,15 @@ export class LayoutEngine {
         textColor: preset0.textColor,
         fontSize: token.fontSize,
         fontWeight: token.fontWeight,
-        flatStyle: hasTopicStyles,
+        flatStyle: Boolean(theme.topicStyles || token.surface),
+        illustration: m.illustration,
         paddingX: token.paddingX,
         paddingY: token.paddingY,
         cornerRadius: token.cornerRadius,
         shape,
         underlineMode,
         isDarkBg: preset0.isDarkBg,
-        neonGlow,
+        neonGlow: preset0.neonGlow,
         handdrawnSeed: 0,
         taskSummary: st.taskSummary,
         hiddenCount: st.hiddenCount,
@@ -1395,6 +1046,7 @@ export class LayoutEngine {
           const token = tokenForDepth(st?.depth ?? 2);
           return measureTopicBox(styled, token, this.measurer, st?.taskSummary !== undefined, {
             omitInlineProperties: true,
+            illustration: measurements.get(source.id)?.illustration,
           });
         },
         includeVisualBounds(box) {

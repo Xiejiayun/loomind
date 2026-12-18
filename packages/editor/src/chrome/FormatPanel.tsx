@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
-import { ClipboardCopy, ClipboardPaste, Eraser, Palette, Pencil, X } from "lucide-react";
+import { Check, ClipboardCopy, ClipboardPaste, Eraser, Image as ImageIcon, Palette, Pencil, X } from "lucide-react";
 import {
   collectAllTopics,
   getPaletteLabel,
+  getSkeleton,
   getSkeletonInfo,
   hex8ToCss,
   PALETTE_LIST,
   SKELETON_LIST,
+  THEME_PRESETS,
   type MindmapStructure,
   type MindmapThemeConfig,
   type MindmapTopic,
@@ -18,6 +20,7 @@ import { useEditorI18n } from "../i18n.js";
 import { formatLabelsInput, isImeComposingEvent, labelsEqual, parseLabelsInput } from "./input-guards.js";
 import { MARKER_CATALOG, STICKER_CATALOG } from "./markers-catalog.js";
 import { StructureIcon } from "./structure-icons.js";
+import { ThemePreview } from "./ThemePreview.js";
 
 function collectIdsByDepth(root: MindmapTopic, targetDepth: number): string[] {
   const out: string[] = [];
@@ -503,6 +506,49 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
         {/* TAB 2: Canvas Structure & Theme */}
         <Tabs.Content value="canvas" className="flex-1 space-y-5 overflow-y-auto p-4">
+          <Section title={t.format.themePresets}>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label={t.format.themePresets}>
+              {THEME_PRESETS.map((preset) => {
+                const info = getSkeletonInfo(preset.skeletonId, locale);
+                const active = theme.skeletonId === preset.skeletonId && theme.paletteId === preset.paletteId
+                  && !theme.topicStyles && !theme.canvasColor && !theme.branchColors;
+                return (
+                  <button
+                    key={preset.skeletonId}
+                    type="button"
+                    title={`${info.name} · ${getPaletteLabel(preset.paletteId, locale)}\n${info.description}`}
+                    aria-pressed={active}
+                    onClick={() => setTheme(preset)}
+                    className={`min-w-0 rounded-xl border p-1 text-left transition ${active ? activeBtnCls : idleBtnCls}`}
+                  >
+                    <ThemePreview preset={preset} isDark={isDark} />
+                    <span className="mt-1 flex h-5 items-center justify-between gap-1 px-1.5 text-[11.5px]">
+                      <span className="truncate">{info.name}</span>
+                      {active && <Check aria-hidden="true" className="size-3.5 shrink-0" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {getSkeleton(theme.skeletonId).illustrations && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={theme.showIllustrations !== false}
+                onClick={() => setTheme({ showIllustrations: theme.showIllustrations === false })}
+                className="flex w-full items-center justify-between gap-2 rounded-lg bg-[var(--lm-bg-elevated)] px-3 py-2.5 text-left"
+              >
+                <span className="flex items-center gap-2 font-medium">
+                  <ImageIcon aria-hidden="true" className="size-3.5 text-[var(--lm-text-secondary)]" />
+                  {t.format.showIllustrations}
+                </span>
+                <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${theme.showIllustrations !== false ? switchOnCls : switchOffCls}`}>
+                  <span className={`absolute top-0.5 left-0.5 size-4 rounded-full shadow-xs transition-transform ${switchThumbCls(theme.showIllustrations !== false)}`} />
+                </span>
+              </button>
+            )}
+          </Section>
+
           <Section title={t.format.canvasStructure} isDark={isDark}>
             <div className="grid grid-cols-3 gap-2">
               {STRUCTURE_IDS.map((structureId) => {
@@ -573,6 +619,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   <button
                     key={sk.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setTheme({ skeletonId: sk.id })}
                     className={`w-full rounded-xl border px-3 py-2.5 text-left transition ${
                       active ? activeBtnCls : idleBtnCls
@@ -598,6 +645,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   <button
                     key={pal.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setTheme({ paletteId: pal.id })}
                     className={`flex items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition ${
                       active ? activeBtnCls : idleBtnCls

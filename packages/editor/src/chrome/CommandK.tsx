@@ -4,8 +4,10 @@ import { GitBranch, ListTree, Maximize, Palette, Play, Search, Sparkles, ZoomIn,
 import {
   collectAllTopics,
   getPaletteLabel,
+  getSkeletonInfo,
   PALETTE_LIST,
   richTextToPlainText,
+  THEME_PRESETS,
   type MindmapLayoutResult,
   type MindmapStructure,
 } from "@loomind/core";
@@ -376,6 +378,22 @@ const CommandKDialog: React.FC<CommandKProps> = ({
                       className={itemCls}
                     >
                       <GitBranch className="h-3.5 w-3.5" /> {t.cmdk.switchStructure(t.structures[structureId])}
+                    </Command.Item>
+                  ))}
+                </Command.Group>
+
+                <Command.Group heading={t.format.themePresets} className={headingCls}>
+                  {THEME_PRESETS.map((preset) => (
+                    <Command.Item
+                      key={preset.skeletonId}
+                      onSelect={() => {
+                        dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch: preset });
+                        onOpenChange(false);
+                      }}
+                      className={itemCls}
+                    >
+                      <Palette className="h-3.5 w-3.5" />
+                      {getSkeletonInfo(preset.skeletonId, locale).name} · {getPaletteLabel(preset.paletteId, locale)}
                     </Command.Item>
                   ))}
                 </Command.Group>

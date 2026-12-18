@@ -1,4 +1,5 @@
 import type { MindmapTopic } from "../../model/document.js";
+import { getDepthToken } from "../../theme/skeletons.js";
 import { attachEdgeLabel } from "../edge-label.js";
 import { buildRoughSvgPath, fnv1aSeed } from "../svg-paths.js";
 import type { LayoutBox, LayoutBuildContext, LayoutEdge, LayoutNode, StructureLayoutPlugin } from "../types.js";
@@ -26,7 +27,7 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
       if (!labelSize) return est.height;
       const gm = ctx.measurements.get(grand.id)!;
       const gDepth = ctx.stats.get(grand.id)?.depth ?? 2;
-      const gToken = gDepth === 0 ? ctx.skeleton.depth0 : gDepth === 1 ? ctx.skeleton.depth1 : ctx.skeleton.depth2Plus;
+      const gToken = getDepthToken(ctx.skeleton, gDepth);
       const gShape = grand.shape && grand.shape !== "auto" ? grand.shape : gToken.shape;
       const gUnderline = gShape === "underline" || (grand.shape === undefined && gToken.underlineMode);
       const anchorOffset = gm.height - (gUnderline ? 1 : gm.contentHeight / 2);
@@ -162,7 +163,7 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
             const grandLabel = ctx.edgeLabels.get(grand.id);
             const grandLabelSize = ctx.edgeLabelSizes.get(grand.id);
             const gDepth = ctx.stats.get(grand.id)?.depth ?? 2;
-            const gToken = gDepth === 0 ? ctx.skeleton.depth0 : gDepth === 1 ? ctx.skeleton.depth1 : ctx.skeleton.depth2Plus;
+            const gToken = getDepthToken(ctx.skeleton, gDepth);
             const gShape = grand.shape && grand.shape !== "auto" ? grand.shape : gToken.shape;
             const gUnderline = gShape === "underline" || (grand.shape === undefined && gToken.underlineMode);
             const anchorOffset = gm.height - (gUnderline ? 1 : gm.contentHeight / 2);

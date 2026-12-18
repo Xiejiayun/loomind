@@ -10,6 +10,7 @@ import type {
   TopicStyleOverride,
 } from "../model/document.js";
 import type { PaletteSpec, SkeletonSpec } from "../theme/tokens.js";
+import type { ThemeIllustrationId } from "../theme/illustrations.js";
 import type { MeasuredEdgeLabel } from "./edge-label.js";
 import type { TextMeasurer } from "./measurer.js";
 
@@ -67,6 +68,8 @@ export interface LayoutNode {
   lineKind?: TopicStyleOverride["lineKind"];
   lineWidth?: number;
   flatStyle?: boolean;
+  centerContent?: boolean;
+  illustration?: ThemeIllustrationId;
   paddingX: number;
   paddingY: number;
   cornerRadius: number;
@@ -172,6 +175,7 @@ export interface MindmapLayoutResult {
 }
 
 export interface NodeMeasurement {
+  illustration?: ThemeIllustrationId;
   width: number;
   height: number;
   contentWidth: number;

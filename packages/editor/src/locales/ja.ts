@@ -154,6 +154,8 @@ export const overrides: DeepPartial<EditorMessages> = {
     spacingCompact: "コンパクト",
     spacingBalanced: "標準",
     spacingSpacious: "ゆったり",
+    themePresets: "テーマプリセット",
+    showIllustrations: "テーマのイラストを表示",
     skeleton: "ビジュアルスタイル",
     palette: "カラーパレット",
     styleSwitches: "スタイルオプション",

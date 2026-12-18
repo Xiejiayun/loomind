@@ -1,4 +1,5 @@
 import type { MindmapTopic } from "../../model/document.js";
+import { getDepthToken } from "../../theme/skeletons.js";
 import {
   attachEdgeLabel,
   EDGE_LABEL_CORRIDOR_X,
@@ -45,6 +46,21 @@ export function anchorForSide(
   return { x: b.x + b.width / 2, y: b.y + b.height };
 }
 
+function buildRootFanPath(box: LayoutBox, target: Point): string {
+  const halfWidth = box.width / 2;
+  const halfHeight = box.height / 2;
+  const centerX = box.x + halfWidth;
+  const centerY = box.y + halfHeight;
+  const rise = (target.y - centerY) * 0.8;
+  const scale = halfHeight / Math.max(halfHeight, Math.abs(rise));
+  const startX = centerX + (target.x < centerX ? -halfWidth : halfWidth) * scale;
+  const startY = centerY + rise * scale;
+  const deltaX = target.x - startX;
+  const deltaY = target.y - startY;
+  const round = (value: number) => Math.round(value * 10) / 10;
+  return `M ${round(startX)} ${round(startY)} C ${round(startX + deltaX * 0.22)} ${round(startY + deltaY * 0.64)}, ${round(startX + deltaX * 0.53)} ${round(target.y)}, ${round(target.x)} ${round(target.y)}`;
+}
+
 export function createStandardEdge(
   parentNode: LayoutNode,
   childNode: LayoutNode,
@@ -85,13 +101,15 @@ export function createStandardEdge(
     svgPath = handdrawn ? buildRoughSvgPath(res.svgPath, seed) : res.svgPath;
     fillPath = !handdrawn ? res.fillPath : parentNode.lineKind === "tapered" ? buildRoughSvgPath(res.fillPath, seed, true) : undefined;
   } else {
+    const fan = parentNode.depth === 0 && ctx.skeleton.fanRootEdges && !parentNode.lineKind &&
+      !parentNode.underlineMode && !opts?.forceKind && !opts?.verticalFirst && !ctx.edgeLabels.has(childNode.id);
     let raw = kind === "fold"
       ? `M ${r1(p0.x)} ${r1(p0.y)} L ${r1(foldX)} ${r1(p3.y)} H ${r1(p3.x)}`
       : kind === "elbow"
         ? hasBusOffset
           ? `M ${r1(p0.x)} ${r1(p0.y)} H ${r1(foldX)} V ${r1(p3.y)} H ${r1(p3.x)}`
           : buildElbowPath(p0, p3, opts?.verticalFirst)
-        : buildBezierSvgPath(p0.x, p0.y, p3.x, p3.y, !opts?.verticalFirst);
+        : fan ? buildRootFanPath(parentNode.contentBox, p3) : buildBezierSvgPath(p0.x, p0.y, p3.x, p3.y, !opts?.verticalFirst);
     if (childNode.underlineMode && !opts?.verticalFirst) {
       const farX =
         childNode.side === "left"
@@ -167,7 +185,7 @@ export function layoutHorizontalFlextree(
 
   const isTopicUnderline = (t: MindmapTopic): boolean => {
     const depth = ctx.stats.get(t.id)?.depth ?? 2;
-    const token = depth === 0 ? ctx.skeleton.depth0 : depth === 1 ? ctx.skeleton.depth1 : ctx.skeleton.depth2Plus;
+    const token = getDepthToken(ctx.skeleton, depth);
     const shape = t.shape && t.shape !== "auto" ? t.shape : token.shape;
     return shape === "underline" || (t.shape === undefined && token.underlineMode);
   };
@@ -200,7 +218,9 @@ export function layoutHorizontalFlextree(
     let maxChildLabelW = 0;
     let maxChildLabelH = 0;
     let labeledChildCount = 0;
-    let outgoingLevelGap = levelGap;
+    let outgoingLevelGap = isRoot && parentNode.depth === 0 && opts?.levelGap === undefined && ctx.skeleton.rootLevelGap !== undefined
+      ? ctx.skeleton.rootLevelGap * ctx.spacingScale
+      : levelGap;
     let passMultiCurveLabels = false;
     const ownHeight = customBounds ? customBounds.height : m.height;
     let xSize = ownHeight + siblingGap;
@@ -222,7 +242,7 @@ export function layoutHorizontalFlextree(
         const corridorMin = usesBus
           ? elbowBusOffset + maxChildLabelW + 24
           : maxChildLabelW + EDGE_LABEL_CORRIDOR_X;
-        outgoingLevelGap = Math.max(levelGap, corridorMin);
+        outgoingLevelGap = Math.max(outgoingLevelGap, corridorMin);
       }
 
       // For bezier/tapered parents with >=2 labeled children, curve midpoints compress Y separation by ~50%
@@ -305,7 +325,9 @@ export function layoutHorizontalFlextree(
   } else if (parentNode.depth === 0 && children.length > 1) {
     // Give distinct depth-1 main branches gentle visual breathing room via zero-overhead
     // scalar rootChildGap in flextree (avoids per-comparison callback & Map lookups).
-    rootChildGap = Math.round(siblingGap * 0.75);
+    rootChildGap = ctx.skeleton.rootBranchGap === undefined || opts?.siblingGap !== undefined
+      ? Math.round(siblingGap * 0.75)
+      : ctx.skeleton.rootBranchGap * ctx.spacingScale;
   }
 
   runFastFlextree(treeRoot, spacingFn, rootChildGap);
@@ -650,7 +672,7 @@ export function layoutHorizontalFlextree(
       pNode.lineKind ??
       (defaultEdgeKind === "tapered" && pNode.depth === 0 ? "tapered" : defaultEdgeKind === "tapered" ? "bezier" : defaultEdgeKind);
 
-    if (kind === "bezier" && !handdrawn && !(pNode.depth === 0 && isClockwiseRoot && pNode.lineKind)) {
+    if (kind === "bezier" && !handdrawn && !(pNode.depth === 0 && (ctx.skeleton.fanRootEdges || (isClockwiseRoot && pNode.lineKind)))) {
       let svgPath = buildBezierSvgPath(p0x, p0y, p3x, p3y, true);
       if (cNode.underlineMode) {
         const farX = cNode.side === "left" ? cb.x : cb.x + cb.width;

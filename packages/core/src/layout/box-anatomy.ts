@@ -1,7 +1,8 @@
 import { richTextToPlainText, type MindmapTopic } from "../model/document.js";
+import { getThemeIllustration, type ThemeIllustrationId } from "../theme/illustrations.js";
 import type { DepthStyleToken } from "../theme/tokens.js";
 import type { TextMeasurer } from "./measurer.js";
-import type { NodeMeasurement } from "./types.js";
+import type { LayoutNode, NodeMeasurement } from "./types.js";
 
 export const CALLOUT_GAP = 10;
 export const PROVENANCE_BADGE_MAX_WIDTH = 130;
@@ -86,8 +87,13 @@ function fitProportionalImage(
 }
 
 export interface MeasureTopicBoxOptions {
+  illustration?: ThemeIllustrationId;
   /** Omit inline property chips when rendered in aligned treeTable columns. */
   omitInlineProperties?: boolean;
+}
+
+export function isTopicContentCentered(node: LayoutNode): boolean {
+  return !node.underlineMode && Boolean(node.centerContent || !node.fillColor.endsWith("00") || (node.flatStyle && node.depth === 0));
 }
 
 export function measureTopicBox(
@@ -187,6 +193,10 @@ export function measureTopicBox(
     const fitted = fitProportionalImage(topic.image.width, topic.image.height, 220, 140);
     bodyWidth = Math.max(bodyWidth, fitted.width);
     bodyHeight += fitted.height + 8;
+  } else if (options?.illustration) {
+    const illustration = getThemeIllustration(options.illustration);
+    bodyWidth = Math.max(bodyWidth, illustration.width);
+    bodyHeight += illustration.height + 8;
   }
 
   // Labels row(s) — simulate flex-wrap row packing so multi-label topics never overflow vertically
@@ -272,7 +282,7 @@ export function measureTopicBox(
   const contentWidth = topic.customWidth
     ? Math.max(topic.customWidth, bodyWidth + padX * 2 + borderExtra + 8 + shapeExtraX)
     : Math.max(64, bodyWidth + padX * 2 + borderExtra + 10 + shapeExtraX);
-  const contentHeight = Math.max(30, bodyHeight + padY * 2 + borderExtra + 2 + shapeExtraY);
+  const contentHeight = Math.max(token.minHeight ?? 30, bodyHeight + padY * 2 + borderExtra + 2 + shapeExtraY);
 
   let calloutWidth = 0;
   let calloutHeight = 0;
@@ -290,6 +300,7 @@ export function measureTopicBox(
   const totalHeight = calloutHeight > 0 ? contentHeight + calloutHeight + CALLOUT_GAP : contentHeight;
 
   return {
+    ...(options?.illustration && { illustration: options.illustration }),
     width: Math.ceil(totalWidth),
     height: Math.ceil(totalHeight),
     contentWidth: Math.ceil(contentWidth),
