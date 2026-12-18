@@ -900,6 +900,10 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(standardSys).toContain("GRANULARITY: Standard substantive depth");
     expect(standardSys).toContain("CONCRETENESS & ANTI-VAGUENESS STANDARD");
     expect(standardSys).toContain("Rich nested milestones on timelines & plans");
+    expect(standardSys).toContain("illustrated-journal");
+    expect(standardSys).toContain("apricot-paper");
+    expect(GENERATE_MAP_JSON_SCHEMA.properties.recommendedPalette.enum).toContain("apricot-paper");
+    expect(GENERATE_MAP_JSON_SCHEMA.properties.recommendedSkeleton.enum).toContain("illustrated-journal");
 
     const userPrompt = buildUserPrompt(
       {

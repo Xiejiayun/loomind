@@ -1,5 +1,21 @@
 import type { SkeletonId } from "../model/document.js";
-import type { SkeletonSpec } from "./tokens.js";
+import type { DepthStyleToken, SkeletonSpec } from "./tokens.js";
+
+const journalLabel: DepthStyleToken = {
+  fontSize: 13,
+  fontWeight: 600,
+  paddingX: 5,
+  paddingY: 3,
+  minHeight: 24,
+  cornerRadius: 5,
+  strokeWidth: 0,
+  shape: "rounded",
+  underlineMode: false,
+  softFillAlpha: 0.29,
+  shadow: "none",
+  surface: "tinted",
+  lineWidth: 1.05,
+};
 
 export const SKELETONS: Record<SkeletonId, SkeletonSpec> = {
   "xmind-organic": {
@@ -222,10 +238,38 @@ export const SKELETONS: Record<SkeletonId, SkeletonSpec> = {
     levelGap: 40,
     siblingGap: 10,
   },
+  "illustrated-journal": {
+    id: "illustrated-journal",
+    name: "插画手账",
+    description: "无框标题、轻盈曲线和随分支变化的双色标签",
+    defaultEdgeKind: "bezier",
+    illustrations: "journal",
+    fanRootEdges: true,
+    depth0: {
+      ...journalLabel, surface: "bare", softFillAlpha: 0, fontSize: 26, fontWeight: 700,
+      paddingX: 18, paddingY: 12, lineWidth: 1.9,
+    },
+    depth1: {
+      ...journalLabel, surface: "bare", softFillAlpha: 0, fontSize: 16, fontWeight: 700,
+      paddingX: 12, paddingY: 8, lineWidth: 1.4,
+    },
+    depth2Plus: journalLabel,
+    depth3Plus: { ...journalLabel, fontSize: 12, fontWeight: 400, paddingY: 2, softFillAlpha: 0.15 },
+    rootLevelGap: 116,
+    rootBranchGap: 22,
+    levelGap: 34,
+    siblingGap: 5,
+  },
 };
 
 export const SKELETON_LIST: SkeletonSpec[] = Object.values(SKELETONS);
 
 export function getSkeleton(id: SkeletonId): SkeletonSpec {
   return SKELETONS[id] ?? SKELETONS["xmind-organic"];
+}
+
+export function getDepthToken(skeleton: SkeletonSpec, depth: number): DepthStyleToken {
+  if (depth === 0) return skeleton.depth0;
+  if (depth === 1) return skeleton.depth1;
+  return depth >= 3 && skeleton.depth3Plus ? skeleton.depth3Plus : skeleton.depth2Plus;
 }

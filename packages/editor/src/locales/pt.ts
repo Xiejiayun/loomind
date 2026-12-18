@@ -124,6 +124,8 @@ export const overrides: DeepPartial<EditorMessages> = {
     spacingCompact: "Compacto",
     spacingBalanced: "Equilibrado",
     spacingSpacious: "Amplo",
+    themePresets: "Temas predefinidos",
+    showIllustrations: "Mostrar ilustrações do tema",
     skeleton: "Esqueleto visual",
     palette: "Paleta de cores",
     rainbowBranches: "Ramos arco-íris",

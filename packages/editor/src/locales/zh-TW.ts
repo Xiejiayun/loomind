@@ -161,6 +161,8 @@ export const overrides: DeepPartial<EditorMessages> = {
     spacingCompact: "緊湊",
     spacingBalanced: "均衡",
     spacingSpacious: "寬鬆",
+    themePresets: "主題預設",
+    showIllustrations: "顯示主題插畫",
     skeleton: "視覺骨架",
     palette: "配色方案",
     styleSwitches: "風格開關",

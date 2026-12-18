@@ -203,7 +203,16 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     expect(zhPivotsInEnUi[0].prompt).not.toMatch(/^Reframe /);
   });
 
-  it("applies all 9 structures, 11 palettes, markers, notes, callouts, properties, edgeLabels, 4-state tasks, citations, summaries, boundaries, relationships, and sheet intent under deterministic single-step Undo", async () => {
+  it("keeps journal IDs in streamed recommendations and style edits", () => {
+    const recommended = { recommendedPalette: "apricot-paper", recommendedSkeleton: "illustrated-journal" } as const;
+    expect(sanitizeAiMindmapPartial({ ...recommended, root: { title: "Memories" } })).toMatchObject(recommended);
+    const adapter = new LocalImmerSyncAdapter(createDocument());
+    const style = { paletteId: "apricot-paper", skeletonId: "illustrated-journal" } as const;
+    applyAiCommandsDetailed(adapter, adapter.getDocument().activeSheetId, [{ kind: "setStyle", ...style }], "journal");
+    expect(adapter.getDocument().theme).toMatchObject(style);
+  });
+
+  it("applies structures, palettes, markers, notes, callouts, properties, edgeLabels, 4-state tasks, citations, summaries, boundaries, relationships, and sheet intent under deterministic single-step Undo", async () => {
     const doc = createDocument([createSheet("s1", "Untitled", createTopic("root", "Untitled"))]);
     const adapter = new LocalImmerSyncAdapter(doc);
 

@@ -15,6 +15,8 @@ export * from "./store/store.js";
 export * from "./theme/tokens.js";
 export * from "./theme/skeletons.js";
 export * from "./theme/palettes.js";
+export * from "./theme/presets.js";
+export { themeIllustrationSrc, type ThemeIllustrationId } from "./theme/illustrations.js";
 export * from "./theme/templates.js";
 
 export * from "./layout/types.js";

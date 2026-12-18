@@ -332,27 +332,8 @@ const VALID_STRUCTURES = new Set<MindmapStructure>([
   "matrix",
 ]);
 
-const VALID_SKELETONS = new Set<SkeletonId>([
-  "xmind-organic",
-  "classic-cards",
-  "minimal-pill",
-  "editorial-underline",
-  "technical-elbow",
-]);
-
-const VALID_PALETTES = new Set<PaletteId>([
-  "workspace",
-  "xmind-rainbow",
-  "aurora",
-  "warm-paper",
-  "midnight-neon",
-  "obsidian-gold",
-  "minimal-ink",
-  "prism-vibrant",
-  "forest-calm",
-  "sunset-coral",
-  "blueprint",
-]);
+const VALID_SKELETONS = new Set<SkeletonId>(SkeletonIdSchema.options);
+const VALID_PALETTES = new Set<PaletteId>(PaletteIdSchema.options);
 
 const VALID_TASK_STATUSES = new Set<MindmapTaskStatus>([
   "todo",

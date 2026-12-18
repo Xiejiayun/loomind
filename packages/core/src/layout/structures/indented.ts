@@ -1,4 +1,5 @@
 import type { MindmapTopic } from "../../model/document.js";
+import { getDepthToken } from "../../theme/skeletons.js";
 import { attachEdgeLabel } from "../edge-label.js";
 import { buildRoughSvgPath, fnv1aSeed } from "../svg-paths.js";
 import type { LayoutBox, LayoutBuildContext, LayoutEdge, LayoutNode, StructureLayoutPlugin } from "../types.js";
@@ -71,7 +72,7 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
       const childM = ctx.measurements.get(child.id)!;
       const contentOffsetY = childM.calloutHeight > 0 ? childM.calloutHeight + 10 : 0;
       const childDepth = ctx.stats.get(child.id)?.depth ?? 2;
-      const childToken = childDepth === 0 ? ctx.skeleton.depth0 : childDepth === 1 ? ctx.skeleton.depth1 : ctx.skeleton.depth2Plus;
+      const childToken = getDepthToken(ctx.skeleton, childDepth);
       const childShape = child.shape && child.shape !== "auto" ? child.shape : childToken.shape;
       const childUnderline = childShape === "underline" || (child.shape === undefined && childToken.underlineMode);
 

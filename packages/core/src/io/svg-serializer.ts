@@ -4,6 +4,7 @@ import { HeadlessTextMeasurer, type TextMeasurer } from "../layout/measurer.js";
 import {
   CALLOUT_MAX_TEXT_WIDTH,
   isSingleLineTitle,
+  isTopicContentCentered,
 } from "../layout/box-anatomy.js";
 import { buildTopicShapePath } from "../layout/svg-paths.js";
 import type { MindmapLayoutResult } from "../layout/types.js";
@@ -15,6 +16,7 @@ import {
 import { collectAllTopics } from "../model/invariants.js";
 import { isSafeExternalAssetUrl, sanitizeSafeHref } from "../model/svg-safety.js";
 import { getThemePalette } from "../theme/palettes.js";
+import { getThemeIllustration } from "../theme/illustrations.js";
 import { hex8ToCss } from "../theme/tokens.js";
 
 const STICKER_EMOJI_BY_ID = new Map<string, string>([
@@ -246,6 +248,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
   const palette = getThemePalette(theme, opts?.appearance);
   const topicMap = collectAllTopics(sheet);
   const imageRefs = new Map<string, string>();
+  const illustrationRefs = new Map<string, string>();
 
   const pad = opts?.padding ?? 48;
   const vx = Math.floor(layout.bounds.x - pad);
@@ -505,7 +508,8 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       markersWidth +
       stickerWidth +
       trailingBadgesWidth;
-    const topHeight = image?.pos === "top" ? image.height + 8 : 0;
+    const illustration = node.illustration ? getThemeIllustration(node.illustration) : undefined;
+    const topHeight = illustration ? illustration.height + 8 : image?.pos === "top" ? image.height + 8 : 0;
     const maxWidth = b.width - 2 * node.paddingX;
     const titleMeasureOpts = {
       fontSize: node.fontSize,
@@ -582,9 +586,18 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       propsHeight +
       equationHeight;
     const top = b.y + Math.max(node.paddingY / 2, (b.height - totalInnerHeight) / 2);
-    const centered = !node.underlineMode && (!node.fillColor.endsWith("00") || (node.flatStyle && node.depth === 0));
+    const centered = isTopicContentCentered(node);
     const rowX = b.x + (centered ? (b.width - title.width - sideWidth) / 2 : node.paddingX);
     const rowMidY = top + topHeight + rowHeight / 2;
+    if (node.illustration && illustration) {
+      let ref = illustrationRefs.get(node.illustration);
+      if (!ref) {
+        ref = `theme-art-${illustrationRefs.size}`;
+        illustrationRefs.set(node.illustration, ref);
+        lines.push(`<defs><g id="${ref}">${illustration.body}</g></defs>`);
+      }
+      lines.push(`<use href="#${ref}" x="${b.x + (b.width - illustration.width) / 2}" y="${top}" />`);
+    }
     if (image) {
       const imageX =
         image.pos === "top"

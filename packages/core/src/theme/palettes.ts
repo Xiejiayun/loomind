@@ -1,6 +1,15 @@
 import type { MindmapThemeConfig, PaletteId } from "../model/document.js";
 import { isDarkFill, type PaletteSpec } from "./tokens.js";
 
+const apricotTones = {
+  "#CE5C77FF": { ink: "#87354AFF", pigment: "#E383A1FF" },
+  "#859837FF": { ink: "#4A5D1AFF", pigment: "#ABC74EFF" },
+  "#509BD5FF": { ink: "#245780FF", pigment: "#62B0E9FF" },
+  "#339F75FF": { ink: "#1C5E4BFF", pigment: "#67C5A4FF" },
+  "#E67E0DFF": { ink: "#864509FF", pigment: "#FFBC2EFF" },
+  "#E16846FF": { ink: "#8C402AFF", pigment: "#FF8D5CFF" },
+};
+
 export const PALETTES: Record<PaletteId, PaletteSpec> = {
   workspace: {
     id: "workspace",
@@ -156,6 +165,22 @@ export const PALETTES: Record<PaletteId, PaletteSpec> = {
     cardBorder: "#38BDF8FF",
     textPrimary: "#F0F9FFFF",
     textMuted: "#93C5FDFF",
+  },
+  "apricot-paper": {
+    id: "apricot-paper",
+    name: "杏色暖纸",
+    isDark: false,
+    showGrid: false,
+    canvasBg: "#FFF3DEFF",
+    rootFill: "#AA3424FF",
+    rootText: "#FFFFFFFF",
+    rootStroke: "#AA3424FF",
+    branches: Object.keys(apricotTones),
+    branchTones: apricotTones,
+    cardBg: "#FFFCF5FF",
+    cardBorder: "#EAD3B6FF",
+    textPrimary: "#482B24FF",
+    textMuted: "#846457FF",
   },
 };
 

@@ -46,7 +46,7 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Logic Chart** · **Org Chart** · **Brace Map**
 - **Timeline** · **Fishbone Diagram** · **Matrix**
 - **Tree Table** · **Indented List**
-- **14 curated starter templates in `@loomind/core`** spanning all 9 structures (OKRs, SWOT Matrix, Annual Roadmap, System Architecture, Reading Notes, Fishbone RCA, Org Chart, Product Launch Tree Table, Meeting Minutes, Project WBS, Decision Evaluation, Sprint Retro, and Course Study Guide), available programmatically via `TEMPLATES` and `getTemplate()` in the SDK.
+- **15 curated starter templates in `@loomind/core`** spanning all 9 structures (including My Year in Moments, OKRs, SWOT Matrix, Annual Roadmap, System Architecture, Reading Notes, Fishbone RCA, Org Chart, Product Launch Tree Table, Meeting Minutes, Project WBS, Decision Evaluation, Sprint Retro, and Course Study Guide), available programmatically via `TEMPLATES` and `getTemplate()` in the SDK.
 - **Focused web creation (`/app`)**: Start directly from the workspace home composer by entering an AI prompt, pasting a Markdown/indented outline, or leaving the prompt empty and choosing **Create blank map** (which starts with one editable center topic in the selected space using the default organic layout, without sample branches or AI). Legacy `/app/create` links redirect to `/app`.
 
 ### Keyboard-First Canvas, Trackpad Gestures & Accessibility
@@ -59,7 +59,9 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Semantic ARIA accessibility** (`role="tree"` / `treeitem`, `aria-expanded`, `aria-level`, and polite screen-reader live announcements).
 
 ### Curated Themes, Rich Media & Hand-Drawn Sketch Style
-- **11 built-in color palettes**: Workspace (light/dark adaptive), Rainbow, Aurora, Warm Paper, Midnight Neon, Obsidian Gold, Minimal Ink, Prism Vibrant, Forest Calm, Sunset Coral, and Blueprint.
+- **Six one-click theme presets**: Open **Format → Canvas → Theme presets** or search by name in `Ctrl/Cmd+K`. A preset pairs a skeleton and palette, resets theme-level overrides, and keeps the structure, content and individual topic styles. Undo restores the previous theme.
+- **Illustrated Journal**: Try **Templates → My Year in Moments** (`year-journal`) for an editable example. The center and main branches use built-in vector illustrations unless a topic has its own image or sticker. Turn off **Show theme illustrations** to keep the typography and colors without the artwork. Illustrations render locally in the editor and SVG, PNG and PDF exports; they do not add image assets to the document.
+- **12 built-in color palettes**: Workspace (light/dark adaptive), Rainbow, Aurora, Warm Paper, Midnight Neon, Obsidian Gold, Minimal Ink, Prism Vibrant, Forest Calm, Sunset Coral, Blueprint, and Apricot Paper.
 - **Rough.js hand-drawn mode**, 8 distinct topic shapes, boundaries, summaries, relationship arrows, rich-text editing (TipTap), **KaTeX math equations**, and aspect-ratio-preserving **WebP image compression** for pasted and uploaded images.
 - Dark-mode adaptive chrome and an interactive **Minimap** viewport navigator.
 
@@ -116,7 +118,7 @@ loomind/
 │       ├── migrations/   # D1 migrations for maps, sharing, AI, revisions, document blocks, collaboration, reviews, templates & sidebar preferences
 │       └── worker/       # Google / Turnstile auth, D1 drafts/revisions/collab, sharing & Pro AI proxy
 └── packages/
-    ├── core/             # Document schema, 9 layout engines, 14 templates, 11 palettes, Loro CRDT & I/O codecs
+    ├── core/             # Document schema, 9 layout engines, 15 templates, 12 palettes, Loro CRDT & I/O codecs
     ├── editor/           # Hybrid canvas, TipTap editor, Find & Replace, Outliner, Pitch Mode & chrome UI
     └── ai/               # Streaming SSE protocol, structured patcher & node-level AI action builders
 ```

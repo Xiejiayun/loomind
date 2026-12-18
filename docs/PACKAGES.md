@@ -52,6 +52,10 @@ const doc = importFromMarkdown("# 项目计划\n- 需求\n- 验收");
 const svg = serializeToSvg(doc);
 ```
 
+`@loomind/core` 导出 `THEME_PRESETS`（六套骨架与配色组合）。用 `getTemplate("year-journal").create()` 创建可编辑的年度手账，或向现有文档发送一次 `{ type: "theme/set", patch: JOURNAL_THEME }`。若目标画布有自己的 `sheet.theme`，命令中应指定 `sheetId`。预设保留节点单独设置的样式，替换对应作用域的主题级配色和样式覆盖；原有文档仍使用保存的主题。
+
+`illustrated-journal` 骨架默认在中心和一级分支显示内置矢量插画，可独立搭配其他配色。设置 `showIllustrations: false` 只隐藏插画，已有的图片和贴纸始终优先。插画按分支顺序循环，不写入 `doc.assets`，导出 SVG 时会内嵌绘制。
+
 只需文档模型时可从 `@loomind/core/model` 导入；只需语言状态时可从 `@loomind/core/i18n` 导入。需要 CRDT 时再从 `@loomind/core/loro` 导入 `LoroSyncAdapter` 并传给编辑器的 `adapter`；传输、权限和存储仍由宿主负责。使用 Vite 接入 Loro 时，可参考 `apps/web/vite.config.ts` 中的 `loroStreamingWasmPlugin()`（通过流式 `.wasm?url` 加载并配合 `build.target: "esnext"` 与 `optimizeDeps.exclude: ["loro-crdt"]`）；普通编辑器不需要此插件。
 
 ## 示例二：嵌入 React 编辑器

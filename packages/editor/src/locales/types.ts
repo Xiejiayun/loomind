@@ -217,6 +217,8 @@ export interface EditorMessages {
     spacingCompact: string;
     spacingBalanced: string;
     spacingSpacious: string;
+    themePresets: string;
+    showIllustrations: string;
     skeleton: string;
     palette: string;
     styleSwitches: string;

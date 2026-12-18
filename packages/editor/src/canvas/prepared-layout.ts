@@ -98,11 +98,12 @@ function snapshotSkeleton(s: ReturnType<typeof getSkeleton>) {
     depth0: cloneDepthToken(s.depth0),
     depth1: cloneDepthToken(s.depth1),
     depth2Plus: cloneDepthToken(s.depth2Plus),
+    ...(s.depth3Plus && { depth3Plus: cloneDepthToken(s.depth3Plus) }),
   };
 }
 
 function snapshotPalette(p: ReturnType<typeof getThemePalette>) {
-  return { ...p, branches: [...p.branches] };
+  return { ...p, branches: [...p.branches], ...(p.branchTones && { branchTones: structuredClone(p.branchTones) }) };
 }
 
 export function createLayoutPreparer(engine: LayoutEngine) {

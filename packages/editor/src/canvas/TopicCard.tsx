@@ -6,10 +6,12 @@ import {
   hex8ToCss,
   isDarkFill,
   isSingleLineTitle,
+  isTopicContentCentered,
   mixHexWithAlpha,
   parseYouTubeUrl,
   PROVENANCE_BADGE_MAX_WIDTH,
   richTextToPlainText,
+  themeIllustrationSrc,
   type InlineAsset,
   type LayoutNode,
   type MindmapTopic,
@@ -291,7 +293,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
     const padExtraY =
       layoutNode.shape === "diamond" ? 8 : layoutNode.shape === "cloud" ? 6 : 0;
 
-    const centerAlign = !layoutNode.underlineMode && (!isTransparentFill || (layoutNode.flatStyle && layoutNode.depth === 0));
+    const centerAlign = isTopicContentCentered(layoutNode);
     const ariaLabel = buildTopicAriaLabel(topic, layoutNode, t.a11y);
     const selectionOverlay = computeSelectionOverlay({
       layoutNode,
@@ -479,6 +481,15 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
           )}
 
           {/* Top Image */}
+          {layoutNode.illustration && (
+            <img
+              src={themeIllustrationSrc(layoutNode.illustration)}
+              data-theme-illustration={layoutNode.illustration}
+              alt=""
+              draggable={false}
+              className="pointer-events-none mx-auto mb-2 shrink-0"
+            />
+          )}
           {(() => {
             const topSrc = topic.image?.pos === "top" && !lodLow ? resolveInlineAssetImageSrc(asset) : undefined;
             if (!topSrc || !topic.image) return null;
@@ -956,6 +967,8 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       a.fontFamily === b.fontFamily &&
       a.fillPattern === b.fillPattern &&
       a.flatStyle === b.flatStyle &&
+      a.centerContent === b.centerContent &&
+      a.illustration === b.illustration &&
       a.paddingX === b.paddingX &&
       a.paddingY === b.paddingY &&
       a.cornerRadius === b.cornerRadius &&
