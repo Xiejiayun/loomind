@@ -2,6 +2,7 @@ import type {
   InlineAsset,
   MindmapBoundary,
   MindmapCallout,
+  MindmapDocument,
   MindmapRelationship,
   MindmapSheet,
   MindmapStructure,
@@ -72,6 +73,7 @@ export type MindmapCommand =
   | { type: "topic/setCustomWidth"; sheetId: string; topicId: string; width?: number }
   | { type: "topic/toggleMarker"; sheetId: string; topicId: string; marker: string }
   | { type: "topic/setSticker"; sheetId: string; topicId: string; stickerId?: string }
+  | { type: "topic/setIllustration"; sheetId: string; topicId: string; illustrationId?: MindmapTopic["illustrationId"] }
   | { type: "topic/setLabels"; sheetId: string; topicId: string; labels: string[] }
   | { type: "topic/toggleTask"; sheetId: string; topicId: string; status?: MindmapTaskStatus | null }
   | { type: "topic/setTask"; sheetId: string; topicId: string; task?: MindmapTask | null }
@@ -112,3 +114,19 @@ export type MindmapCommand =
   | { type: "doc/replaceSheetRoot"; sheetId: string; rootTopic: MindmapTopic }
   // 5. Atomic batch transaction
   | { type: "batch"; sheetId?: string; label?: string; commands: MindmapCommand[] };
+
+export function createThemeCommand(
+  doc: MindmapDocument, sheetId: string, patch: Partial<MindmapThemeConfig>, scope: "current" | "all" = "current",
+): MindmapCommand {
+  if (scope === "all") {
+    return {
+      type: "batch",
+      commands: [
+        { type: "theme/set", patch },
+        ...doc.sheets.filter(sheet => sheet.theme).map(sheet => ({ type: "theme/set" as const, sheetId: sheet.id, patch })),
+      ],
+    };
+  }
+  const single = doc.sheets.length === 1 && doc.sheets[0].id === sheetId && !doc.sheets[0].theme;
+  return single ? { type: "theme/set", patch } : { type: "theme/set", sheetId, patch };
+}

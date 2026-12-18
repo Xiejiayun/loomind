@@ -7,7 +7,8 @@ import {
   getTopicEvidenceState,
   findTopicLocation,
   generateId,
-  getPalette,
+  applyThemePatch,
+  getThemePalette,
   getTemplate,
   LayoutEngine,
   setLocale,
@@ -60,9 +61,13 @@ const LazyAiChatPanel: React.FC<AiChatPanelProps> = createRetryableLazy(
   () => import("./chrome/AiChatPanel.js").then(({ AiChatPanel }) => AiChatPanel),
   { displayName: "LazyAiChatPanel" },
 );
-const LazyFormatPanel: React.FC<{ isDark: boolean }> = createRetryableLazy(
+const LazyFormatPanel = createRetryableLazy(
   () => import("./chrome/FormatPanel.js").then(({ FormatPanel }) => FormatPanel),
   { displayName: "LazyFormatPanel" },
+);
+const LazyThemeStudio = createRetryableLazy(
+  () => import("./chrome/ThemeStudio.js").then(({ ThemeStudio }) => ThemeStudio),
+  { displayName: "LazyThemeStudio" },
 );
 const LazyTopicRichEditorDialog: React.FC<TopicRichEditorDialogProps> = createRetryableLazy(
   () => import("./chrome/TopicRichEditorDialog.js").then(({ TopicRichEditorDialog }) => TopicRichEditorDialog),
@@ -423,9 +428,11 @@ const MindmapEditorInner: React.FC<
   const initialRootId = useRef(activeSheet.rootTopic.id);
   const isDark = chromeTheme
     ? chromeTheme === "dark"
-    : getPalette({ ...doc.theme, ...activeSheet.theme }.paletteId).isDark;
+    : getThemePalette(applyThemePatch(doc.theme, activeSheet.theme)).isDark;
 
   const [cmdkOpen, setCmdkOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const openThemeStudio = useCallback(() => setStudioOpen(true), []);
   const [fileAction, setFileAction] = useState<"import" | "export" | null>(null);
   const [deliverySnapshot, setDeliverySnapshot] = useState<DeliverableSnapshot | null>(() => initialDecisionBriefOpen
     ? captureDecisionBriefSnapshot(doc, { mapId }, getSavedDocumentRevision) : null);
@@ -659,6 +666,7 @@ const MindmapEditorInner: React.FC<
   const activeSearchMatchId =
     searchMatches.length > 0 ? searchMatches[Math.min(findActiveIndex, searchMatches.length - 1)].topicId : null;
 
+  const [measurer] = useState(() => new DomTextMeasurer());
   const engineRef = useRef<LayoutEngine | null>(null);
   const editorRootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -691,7 +699,7 @@ const MindmapEditorInner: React.FC<
     return () => media.removeListener?.(update);
   }, []);
   if (!engineRef.current) {
-    engineRef.current = new LayoutEngine(new DomTextMeasurer());
+    engineRef.current = new LayoutEngine(measurer);
   }
   const prepareLayout = useMemo(() => createLayoutPreparer(engineRef.current!), []);
 
@@ -1122,8 +1130,9 @@ const MindmapEditorInner: React.FC<
     [hasExtCam, extCamX, extCamY, extCamScale, extCamNonce],
   );
   const showLeftSidebar = !zenMode && leftPanel !== "none" && !(leftPanel === "ai" && !canOpenAiPanel);
-  const showAiPanelVisible = showLeftSidebar && leftPanel === "ai" && canOpenAiPanel && !formatCoversLeft;
-  const keepAiPanelMounted = canOpenAiPanel && (showAiPanelVisible || aiStreaming.active);
+  const aiPanelOpen = showLeftSidebar && leftPanel === "ai";
+  const showAiPanelVisible = aiPanelOpen && !formatCoversLeft;
+  const keepAiPanelMounted = aiPanelOpen || (canOpenAiPanel && aiStreaming.active);
   const showOutlinePanel = showLeftSidebar && leftPanel === "outline";
   const showFormatPanel = !readOnly && viewMode === "canvas" && formatPanelOpen && !zenMode;
 
@@ -1142,6 +1151,7 @@ const MindmapEditorInner: React.FC<
         onToggleAi={canOpenAiPanel ? toggleAiPanel : undefined}
         onToggleOutlineSidebar={toggleOutlineSidebar}
         onToggleFormat={toggleFormatPanel}
+        onOpenThemeStudio={openThemeStudio}
         onOpenImport={readOnly ? undefined : handleOpenImport}
         onOpenExport={handleOpenExport}
         onOpenDecisionBrief={handleOpenDecisionBrief}
@@ -1296,7 +1306,7 @@ const MindmapEditorInner: React.FC<
 
         {showFormatPanel && (
           <EditorErrorBoundary label={t.toolbar.format}>
-            <LazyFormatPanel isDark={isDark} />
+            <LazyFormatPanel isDark={isDark} appearance={chromeTheme} onOpenThemeStudio={openThemeStudio} />
           </EditorErrorBoundary>
         )}
       </div>
@@ -1332,6 +1342,15 @@ const MindmapEditorInner: React.FC<
           />
         </EditorErrorBoundary>
       )}
+      {studioOpen && !readOnly && (
+        <EditorErrorBoundary label={t.format.studio.title} overlay onClose={() => setStudioOpen(false)}>
+          <LazyThemeStudio key={activeSheet.id} measurer={measurer} isDark={isDark} appearance={chromeTheme}
+            onClose={() => setStudioOpen(false)} onApplied={() => {
+              setStudioOpen(false);
+              if (formatCoversLeft) setFormatPanelOpen(false);
+            }} />
+        </EditorErrorBoundary>
+      )}
       {fileAction === "import" && !readOnly && (
         <EditorErrorBoundary
           label={t.toolbar.import}
@@ -1347,7 +1366,7 @@ const MindmapEditorInner: React.FC<
           overlay
           onClose={() => setFileAction(null)}
         >
-          <LazyExportModal isDark={isDark} layout={exportLayout} onClose={() => setFileAction(null)} />
+          <LazyExportModal isDark={isDark} layout={exportLayout} measurer={measurer} onClose={() => setFileAction(null)} />
         </EditorErrorBoundary>
       )}
       {deliverySnapshot && <EditorErrorBoundary label={t.decisionBrief.title} overlay onClose={() => setDeliverySnapshot(null)}>
@@ -1364,6 +1383,7 @@ const MindmapEditorInner: React.FC<
             isDark={isDark}
             readOnly={readOnly}
             onOpenChange={setCmdkOpen}
+            onOpenThemeStudio={openThemeStudio}
             layout={layout}
             editorRootRef={editorRootRef}
             viewportRef={viewportRef}

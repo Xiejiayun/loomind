@@ -53,6 +53,11 @@ test("phone panels stay below their toolbar and preserve a covered chat draft", 
   await format.tap();
   await expect(page.getByRole("tab", { name: "Canvas", exact: true })).toBeVisible();
   await expect(chat).toBeHidden();
+  await page.getByRole("button", { name: "Theme studio", exact: true }).tap();
+  const studio = page.getByRole("dialog", { name: "Theme studio" });
+  await studio.getByRole("button", { name: /Illustrated Journal/ }).tap();
+  await studio.getByRole("button", { name: "Cancel", exact: true }).tap();
+  await expect(studio).toBeHidden();
   await chatToggle.tap();
   await expect(chat.getByRole("textbox")).toHaveValue("Keep this draft");
   await expect(format).toHaveAttribute("aria-pressed", "false");

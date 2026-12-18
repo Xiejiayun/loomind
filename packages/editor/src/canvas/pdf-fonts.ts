@@ -139,24 +139,19 @@ function normalizeWinAnsiTextNodes(element: Element): void {
 
 /** Embed Unicode fonts only for text that cannot use the standard PDF fonts. */
 export async function preparePdfFonts(svg: Element, pdf: jsPDF): Promise<void> {
-  const allTexts = Array.from(svg.querySelectorAll("text"));
-  const unicodeTexts: Element[] = [];
-  for (const text of allTexts) {
-    if (requiresUnicodePdfFont(text.textContent ?? "")) {
-      unicodeTexts.push(text);
-    } else {
-      normalizeWinAnsiTextNodes(text);
-    }
-  }
   const styles = new Set<FontStyle>();
-  for (const text of unicodeTexts) {
+  for (const text of svg.querySelectorAll("text")) {
+    const unicode = requiresUnicodePdfFont(text.textContent ?? "");
+    if (!unicode) normalizeWinAnsiTextNodes(text);
+    const inheritedWeight = text.getAttribute("font-weight") ?? "400";
     for (const element of [text, ...text.querySelectorAll("tspan")]) {
-      const weight = element.getAttribute("font-weight") ?? text.getAttribute("font-weight") ?? "400";
+      const weight = element.getAttribute("font-weight") ?? inheritedWeight;
       const style = weight === "bold" || Number(weight) >= 600 ? "bold" : "normal";
-      styles.add(style);
-      element.setAttribute("font-family", family);
-      // svg2pdf resolves numeric 500/600 to separate styles; use our two embedded faces.
       element.setAttribute("font-weight", style === "bold" ? "700" : "400");
+      if (unicode) {
+        styles.add(style);
+        element.setAttribute("font-family", family);
+      }
     }
   }
   await Promise.all(Array.from(styles, async (style) => {

@@ -52,9 +52,13 @@ const doc = importFromMarkdown("# 项目计划\n- 需求\n- 验收");
 const svg = serializeToSvg(doc);
 ```
 
-`@loomind/core` 导出 `THEME_PRESETS`（六套骨架与配色组合）。用 `getTemplate("year-journal").create()` 创建可编辑的年度手账，或向现有文档发送一次 `{ type: "theme/set", patch: JOURNAL_THEME }`。若目标画布有自己的 `sheet.theme`，命令中应指定 `sheetId`。预设保留节点单独设置的样式，替换对应作用域的主题级配色和样式覆盖；原有文档仍使用保存的主题。
+`@loomind/core` 导出 `THEME_PRESETS`，7 种视觉骨架各有一张预设卡，可独立搭配 15 种配色。`getTemplate("year-journal").create()`、`getTemplate("trail-notes").create()` 和 `getTemplate("night-sky").create()` 是同一插画手账骨架的不同内容示例；`poster-workshop` 使用版画海报骨架。
 
-`illustrated-journal` 骨架默认在中心和一级分支显示内置矢量插画，可独立搭配其他配色。设置 `showIllustrations: false` 只隐藏插画，已有的图片和贴纸始终优先。插画按分支顺序循环，不写入 `doc.assets`，导出 SVG 时会内嵌绘制。
+用 `createThemeCommand(doc, sheetId, JOURNAL_THEME)` 构造命令，再交给编辑器或同步适配器。多画布默认只修改目标画布，传入第四个参数 `"all"` 才同时更新文档默认主题和已有的画布覆盖，一次撤销即可恢复。底层 `{ type: "theme/set", patch }` 不指定 `sheetId` 时仍修改文档默认主题。读取画布的实际主题请使用 `applyThemePatch(doc.theme, sheet.theme)`：显式切换配色时清空旧的主题底色与分支色，切换骨架时清空旧的主题级节点样式；同一补丁中提供的新样式以及节点自身的样式保留。
+
+`illustrated-journal` 共享 `THEME_ILLUSTRATION_IDS` 中的 36 张本地矢量插画。`suggestIllustration(topic, branchIndex)` 按标题关键词匹配，中心主题不传下标；未匹配时使用手账封面或按分支顺序轮换的默认图。`searchIllustrations(query)` 按多语言名称和关键词查找素材，具体内容优先于“计划”等泛词。`getIllustrationLabel(id, locale)` 返回本地化名称，`themeIllustrationSrc(id, central)` 返回适合中心或分支的 SVG 数据地址。改配色不会重选插画。
+
+用 `{ type: "topic/setIllustration", sheetId, topicId, illustrationId: "coffee" }` 为中心或一级分支指定插画；传 `"none"` 单独隐藏，省略 `illustrationId` 恢复自动。用户图片或贴纸始终优先。`showIllustrations: false` 隐藏插画和纸纹，不删除已指定的素材。备份与 Loomind 的 XMind 扩展只保存选择，不往 `doc.assets` 写入图片。SVG 内嵌矢量，透明背景导出不带纸纹。编辑器的主题工坊仅在应用时提交，可同时撤销配色和插画更改；本机收藏只保存主题配置，不包含节点或文档内容。
 
 只需文档模型时可从 `@loomind/core/model` 导入；只需语言状态时可从 `@loomind/core/i18n` 导入。需要 CRDT 时再从 `@loomind/core/loro` 导入 `LoroSyncAdapter` 并传给编辑器的 `adapter`；传输、权限和存储仍由宿主负责。使用 Vite 接入 Loro 时，可参考 `apps/web/vite.config.ts` 中的 `loroStreamingWasmPlugin()`（通过流式 `.wasm?url` 加载并配合 `build.target: "esnext"` 与 `optimizeDeps.exclude: ["loro-crdt"]`）；普通编辑器不需要此插件。
 

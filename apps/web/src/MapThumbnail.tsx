@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { getThemePalette, hex8ToCss, serializeToSvg, type MindmapDocument } from "@mindmap/core";
+import { applyThemePatch, getThemePalette, getThemePaper, hex8ToCss, serializeToSvg, type MindmapDocument } from "@mindmap/core";
 import { DomTextMeasurer } from "@mindmap/editor/dom-measurer";
 import { useI18n } from "./i18n.js";
 import {
@@ -68,7 +68,7 @@ export function MapThumbnail({ doc, appearance, cacheKey }: { doc?: MindmapDocum
     try {
       const { blob, ...rest } = thumbnailCache.getOrCreate(cacheKey, appearance, () => {
         const sheet = doc.sheets.find((item) => item.id === doc.activeSheetId) ?? doc.sheets[0];
-        const theme = { ...doc.theme, ...sheet.theme };
+        const theme = applyThemePatch(doc.theme, sheet.theme);
         const externalImages: ThumbnailExternalImage[] = [];
         let viewBox: ThumbnailViewBox | undefined;
         const svg = serializeToSvg(doc, {
@@ -91,10 +91,12 @@ export function MapThumbnail({ doc, appearance, cacheKey }: { doc?: MindmapDocum
             });
           },
         });
+        const palette = getThemePalette(theme, appearance);
+        const paper = getThemePaper(theme);
         return {
           blob: new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
-          backgroundColor: hex8ToCss(getThemePalette(theme, appearance).canvasBg),
-          backgroundImage: theme.canvasColor ? "none" : undefined,
+          backgroundColor: hex8ToCss(palette.canvasBg),
+          backgroundImage: paper ? `url("${paper.src}")` : theme.canvasColor || palette.showGrid === false ? "none" : undefined,
           ...(externalImages.length > 0 && viewBox ? { viewBox, externalImages } : {}),
         };
       });
@@ -135,7 +137,8 @@ export function MapThumbnail({ doc, appearance, cacheKey }: { doc?: MindmapDocum
         alt=""
         draggable={false}
         onError={() => setState((current) => current?.preview?.src === preview.src ? { ...current, preview: null } : current)}
-        style={{ backgroundColor: preview.backgroundColor, backgroundImage: preview.backgroundImage }}
+        style={{ backgroundColor: preview.backgroundColor, backgroundImage: preview.backgroundImage,
+          backgroundSize: preview.backgroundImage ? "auto" : undefined }}
       />
       {hasExternalImages && overlayRect && preview.viewBox && preview.externalImages && (
         <div className="lm-thumb-overlay-layer" aria-hidden="true">

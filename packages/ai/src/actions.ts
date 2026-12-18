@@ -2,6 +2,7 @@ import { isolateSourceTaskContext, prepareSourcePassages, resolveTaskCitationsIn
 import type { LanguageModelV1 } from "ai";
 import {
   createRichText,
+  createThemeCommand,
   createTopicEvidenceBinding,
   createTopic,
   findTopicLocation,
@@ -873,11 +874,7 @@ export function applyAiCommandsDetailed(
           changes.push(op.paletteId);
         }
         if (patch.skeletonId || patch.paletteId) {
-          styleCommands.push({
-            type: "theme/set",
-            ...(sheet.theme ? { sheetId } : {}),
-            patch,
-          });
+          styleCommands.push(createThemeCommand(doc, sheetId, patch));
         }
         if (styleCommands.length > 0) {
           const rejected =
@@ -1308,11 +1305,7 @@ export async function executeRemoteAiStream(opts: {
             skeletonChanged = sanitized.recommendedSkeleton;
           }
           if (patch.paletteId || patch.skeletonId) {
-            const curSheetTheme = adapter.getDocument().sheets.find((s) => s.id === sheetId)?.theme;
-            adapter.applyCommand(
-              { type: "theme/set", ...(curSheetTheme ? { sheetId } : {}), patch },
-              txCmdOpts,
-            );
+            adapter.applyCommand(createThemeCommand(adapter.getDocument(), sheetId, patch), txCmdOpts);
           }
         }
         if (sanitized.root) {
@@ -1896,11 +1889,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
           skeletonApplied = sanitized.recommendedSkeleton;
         }
         if (themePatch.paletteId || themePatch.skeletonId) {
-          const curSheetTheme = adapter.getDocument().sheets.find((s) => s.id === sheetId)?.theme;
-          adapter.applyCommand(
-            { type: "theme/set", ...(curSheetTheme ? { sheetId } : {}), patch: themePatch },
-            txCmdOpts,
-          );
+          adapter.applyCommand(createThemeCommand(adapter.getDocument(), sheetId, themePatch), txCmdOpts);
         }
         const rec = reconcileStreamingTree(adapter, sheetId, rootId, sanitized.root, prefix, txCmdOpts);
         lastPathMap = rec.pathToTopicId;
@@ -2035,7 +2024,9 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
   for (const s of steps) onEvent?.({ event: "step", data: s });
 
   if (planObj.recommendedStructure) adapter.applyCommand({ type: "sheet/setLayout", sheetId, structure: planObj.recommendedStructure }, { coalesceKey });
-  if (planObj.recommendedPalette) adapter.applyCommand({ type: "theme/set", patch: { paletteId: planObj.recommendedPalette } }, { coalesceKey });
+  if (planObj.recommendedPalette) {
+    adapter.applyCommand(createThemeCommand(adapter.getDocument(), sheetId, { paletteId: planObj.recommendedPalette }), { coalesceKey });
+  }
 
   const progressive: DeepPartial<AiTopicNode> = {
     title: planObj.root.title,
@@ -2401,7 +2392,7 @@ export async function runNodeAiActionDetailed(
 
       adapter.applyCommand({ type: "sheet/setLayout", sheetId, structure }, { coalesceKey });
       adapter.applyCommand(
-        { type: "theme/set", ...(sheet.theme ? { sheetId } : {}), patch: { skeletonId, paletteId } },
+        createThemeCommand(doc, sheetId, { skeletonId, paletteId }),
         { coalesceKey },
       );
       layoutChanged = structure;

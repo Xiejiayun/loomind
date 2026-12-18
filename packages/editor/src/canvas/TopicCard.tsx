@@ -483,7 +483,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
           {/* Top Image */}
           {layoutNode.illustration && (
             <img
-              src={themeIllustrationSrc(layoutNode.illustration)}
+              src={themeIllustrationSrc(layoutNode.illustration, layoutNode.depth === 0)}
               data-theme-illustration={layoutNode.illustration}
               alt=""
               draggable={false}

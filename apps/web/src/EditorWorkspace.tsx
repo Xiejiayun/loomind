@@ -955,8 +955,8 @@ function EditableEditor({
                     setMoreMenuOpen((v) => !v);
                     setBacklinksOpen(false);
                   }}
-                  title={t.editorWorkspace.moreActionsBtn}
-                  aria-label={t.editorWorkspace.moreActionsBtn}
+                  title={`${t.editorWorkspace.moreActionsBtn} · ${map.title}`}
+                  aria-label={`${t.editorWorkspace.moreActionsBtn} · ${map.title}`}
                   aria-haspopup="menu"
                   aria-expanded={moreMenuOpen}
                 >

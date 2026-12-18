@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { getThemePalette, hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
+import { applyThemePatch, getThemePalette, hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 
@@ -131,7 +131,7 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
     [doc.sheets, doc.activeSheetId],
   );
   const palette = useMemo(
-    () => getThemePalette({ ...doc.theme, ...sheet.theme }, appearance),
+    () => getThemePalette(applyThemePatch(doc.theme, sheet.theme), appearance),
     [doc.theme, sheet.theme, appearance],
   );
 

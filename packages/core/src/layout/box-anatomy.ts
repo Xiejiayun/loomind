@@ -88,6 +88,7 @@ function fitProportionalImage(
 
 export interface MeasureTopicBoxOptions {
   illustration?: ThemeIllustrationId;
+  central?: boolean;
   /** Omit inline property chips when rendered in aligned treeTable columns. */
   omitInlineProperties?: boolean;
 }
@@ -194,7 +195,7 @@ export function measureTopicBox(
     bodyWidth = Math.max(bodyWidth, fitted.width);
     bodyHeight += fitted.height + 8;
   } else if (options?.illustration) {
-    const illustration = getThemeIllustration(options.illustration);
+    const illustration = getThemeIllustration(options.illustration, options.central);
     bodyWidth = Math.max(bodyWidth, illustration.width);
     bodyHeight += illustration.height + 8;
   }

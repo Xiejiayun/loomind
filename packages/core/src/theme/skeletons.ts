@@ -241,7 +241,7 @@ export const SKELETONS: Record<SkeletonId, SkeletonSpec> = {
   "illustrated-journal": {
     id: "illustrated-journal",
     name: "插画手账",
-    description: "无框标题、轻盈曲线和随分支变化的双色标签",
+    description: "按节点标题自动配图，也可以在插画库里手动挑选",
     defaultEdgeKind: "bezier",
     illustrations: "journal",
     fanRootEdges: true,
@@ -259,6 +259,26 @@ export const SKELETONS: Record<SkeletonId, SkeletonSpec> = {
     rootBranchGap: 22,
     levelGap: 34,
     siblingGap: 5,
+  },
+  "block-print": {
+    id: "block-print",
+    name: "版画海报",
+    description: "大字标题、实色标块与硬朗直角连线",
+    defaultEdgeKind: "elbow",
+    depth0: {
+      fontSize: 24, fontWeight: 700, paddingX: 22, paddingY: 15, cornerRadius: 2, strokeWidth: 0,
+      shape: "rounded", underlineMode: false, softFillAlpha: 1, shadow: "none", lineWidth: 4,
+    },
+    depth1: {
+      fontSize: 16, fontWeight: 700, paddingX: 15, paddingY: 9, cornerRadius: 2, strokeWidth: 0,
+      shape: "rounded", underlineMode: false, softFillAlpha: 1, shadow: "none", lineWidth: 3,
+    },
+    depth2Plus: {
+      fontSize: 13, fontWeight: 500, paddingX: 9, paddingY: 6, cornerRadius: 2, strokeWidth: 0,
+      shape: "rounded", underlineMode: false, softFillAlpha: 0.1, shadow: "none", lineWidth: 1.6,
+    },
+    levelGap: 36,
+    siblingGap: 10,
   },
 };
 

@@ -1,0 +1,214 @@
+import { describe, expect, it } from "vitest";
+import {
+  applyThemePatch, BLOCK_PRINT_THEME, compositeHexOverBg, computeSheetLayout, createDocument, createRichText,
+  createSheet, createThemeCommand, createTopic, exportToXMind, getIllustrationLabel, getLocale, getSkeleton,
+  getTemplate, getTemplateInfo, getThemePalette, getThemePaper, importFromXMind, importLoomindBackup, JOURNAL_THEME,
+  LayoutEngine, LocalImmerSyncAdapter, MindmapDocumentSchema, PALETTE_IDS, relativeLuminance, richTextToPlainText,
+  safeParseMindmapDocument, searchIllustrations, serializeToSvg, setLocale, SKELETON_IDS, suggestIllustration, SUPPORTED_LOCALES,
+  THEME_ILLUSTRATION_IDS, THEME_PRESETS, themeIllustrationSrc, validateDocumentInvariants,
+} from "../src/index.js";
+import { LoroSyncAdapter } from "../src/store/loro-adapter.js";
+
+function illustratedMap() {
+  const root = createTopic("root", "周末观星", {
+    children: ["Coffee break", "林间露营", "流星雨", "Budget", "团队", "Reading list"].map((title, index) =>
+      createTopic(`topic-${index}`, title, { children: [createTopic(`detail-${index}`, "Music")] })),
+  });
+  return createDocument([createSheet("first", "Weekend", root)], JOURNAL_THEME);
+}
+
+describe("shared illustration library", () => {
+  it("offers one preset per skeleton and matches different subjects on one map, independent of color and order", () => {
+    expect(THEME_PRESETS.map(theme => theme.skeletonId).sort()).toEqual([...SKELETON_IDS].sort());
+    expect(THEME_PRESETS.filter(theme => getSkeleton(theme.skeletonId).illustrations)).toEqual([JOURNAL_THEME]);
+    const doc = illustratedMap();
+    const expected = ["coffee", "tent", "comet", "coins", "team", "book"];
+    for (const paletteId of PALETTE_IDS) {
+      const { nodes } = computeSheetLayout({ ...doc, theme: { ...doc.theme, paletteId } });
+      expect(nodes.get("root")?.illustration).toBe("saturn");
+      expect(expected.map((_, index) => nodes.get(`topic-${index}`)?.illustration)).toEqual(expected);
+      expect(nodes.get("detail-0")?.illustration).toBeUndefined();
+    }
+    doc.sheets[0].rootTopic.children.reverse();
+    const { nodes } = computeSheetLayout(doc);
+    expect(expected.map((_, index) => nodes.get(`topic-${index}`)?.illustration)).toEqual(expected);
+    expect(suggestIllustration(createTopic("title", "Workspace steam notebook"))).toBe("sketchbook");
+    expect(suggestIllustration(createTopic("title", "TEAM: Q3"))).toBe("team");
+    expect(JSON.stringify(doc)).not.toContain("illustrationId");
+    expect(doc.assets).toEqual({});
+  });
+
+  it.each([
+    ["拍照计划", "camera"], ["学习计划", "book"], ["露营清单", "tent"], ["預算計畫", "coins"],
+    ["Planning a trip", "plane"], ["Photography schedule", "camera"], ["計畫觀星", "saturn"], ["下周计划", "calendar"],
+  ])("prioritizes the subject over generic planning terms in %s", (title, expected) => {
+    expect(suggestIllustration(createTopic("title", title))).toBe(expected);
+    expect(searchIllustrations(title)[0]).toBe(expected);
+  });
+
+  it("finds art by partial names and multilingual synonyms without duplicates or unrelated defaults", () => {
+    expect(searchIllustrations("  ")).toEqual(THEME_ILLUSTRATION_IDS);
+    expect(searchIllustrations("ＰＨＯＴＯ")).toEqual(["camera"]);
+    expect(searchIllustrations("摄影")).toEqual(["camera"]);
+    expect(searchIllustrations("star")).toContain("constellation");
+    expect(searchIllustrations("not-a-match")).toEqual([]);
+  });
+
+  it("generates localized examples using automatic art, not template-specific overrides", () => {
+    const original = getLocale();
+    try {
+      for (const locale of SUPPORTED_LOCALES) {
+        setLocale(locale);
+        for (const id of ["trail-notes", "night-sky", "poster-workshop"]) {
+          const doc = getTemplate(id).create();
+          const root = doc.sheets[0].rootTopic;
+          expect(richTextToPlainText(root.title)).toBe(getTemplateInfo(id, locale).name);
+          expect(validateDocumentInvariants(doc)).toEqual([]);
+          expect(safeParseMindmapDocument(doc)).toEqual({ success: true, data: doc });
+          expect(JSON.stringify(doc)).not.toContain("illustrationId");
+          if (id === "poster-workshop") {
+            expect(doc.theme).toEqual(BLOCK_PRINT_THEME);
+            continue;
+          }
+          expect(doc.theme.skeletonId).toBe(JOURNAL_THEME.skeletonId);
+          const { nodes } = computeSheetLayout(doc);
+          expect([root, ...root.children].map(topic => nodes.get(topic.id)?.illustration), `${locale}:${id}`).toEqual(id === "trail-notes"
+            ? ["summit", "compass", "tent", "canoe", "meadow", "binoculars", "cabin"]
+            : ["saturn", "checklist", "moon", "satellite", "comet", "telescope", "constellation"]);
+        }
+        for (const id of THEME_ILLUSTRATION_IDS) expect(getIllustrationLabel(id, locale).trim()).not.toBe("");
+      }
+    } finally {
+      setLocale(original);
+    }
+  });
+
+  it("updates art on rename, pins or hides by topic, and invalidates incremental layout when returning to automatic", () => {
+    const adapter = new LocalImmerSyncAdapter(illustratedMap());
+    const engine = new LayoutEngine();
+    const target = { sheetId: "first", topicId: "topic-0" };
+    const current = () => {
+      const doc = adapter.getDocument();
+      const result = engine.compute(doc, "first", { dirtyTopicIds: new Set([target.topicId]) });
+      expect(result.nodes).toEqual(computeSheetLayout(doc).nodes);
+      return result.nodes.get(target.topicId)!;
+    };
+    expect(current().illustration).toBe("coffee");
+    adapter.applyCommand({ type: "topic/setTitle", ...target, title: createRichText("观鸟") });
+    expect(current().illustration).toBe("binoculars");
+    adapter.applyCommand({ type: "topic/setIllustration", ...target, illustrationId: "saturn" });
+    const pinned = current();
+    expect(pinned.illustration).toBe("saturn");
+    adapter.applyCommand({ type: "topic/setTitle", ...target, title: createRichText("Project launch") });
+    expect(current().illustration).toBe("saturn");
+    adapter.applyCommand({ type: "topic/setIllustration", ...target, illustrationId: "none" });
+    expect(current().illustration).toBeUndefined();
+    expect(current().box.height).toBeLessThan(pinned.box.height);
+    adapter.applyCommand({ type: "topic/setIllustration", ...target });
+    expect(current().illustration).toBe("rocket");
+    expect(adapter.getDocument().sheets[0].rootTopic.children[0]).not.toHaveProperty("illustrationId");
+  });
+
+  it("keeps local art choices through validation, backups and XMind, with user media taking priority", () => {
+    const doc = illustratedMap();
+    const root = doc.sheets[0].rootTopic;
+    root.illustrationId = "bulb";
+    root.children[0].illustrationId = "none";
+    root.children[1].illustrationId = "saturn";
+    const parsed = safeParseMindmapDocument({ ...doc, sheets: [{ ...doc.sheets[0], rootTopic: { ...root, ignored: true } }] });
+    expect(parsed).toEqual({ success: true, data: doc });
+    expect(MindmapDocumentSchema.parse(doc)).toEqual(doc);
+    expect(importLoomindBackup(JSON.stringify(doc))).toEqual(doc);
+    const reopened = importFromXMind(exportToXMind(doc));
+    const savedRoot = reopened.sheets[0].rootTopic;
+    expect([savedRoot.illustrationId, ...savedRoot.children.slice(0, 2).map(child => child.illustrationId)])
+      .toEqual(["bulb", "none", "saturn"]);
+    root.stickerId = "smile";
+    root.children[1].image = { resourceId: "photo", width: 64, height: 50, pos: "top" };
+    const { nodes } = computeSheetLayout(doc);
+    expect(nodes.get("root")?.illustration).toBeUndefined();
+    expect(nodes.get("topic-1")?.illustration).toBeUndefined();
+    const invalid = { ...doc, sheets: [{ ...doc.sheets[0], rootTopic: { ...root, illustrationId: "unknown" } }] };
+    expect(safeParseMindmapDocument(invalid).success).toBe(false);
+    expect(MindmapDocumentSchema.safeParse(invalid).success).toBe(false);
+  });
+
+  it("scales the same drawing by role and keeps backgrounds out of transparent SVGs", () => {
+    const doc = illustratedMap();
+    const root = doc.sheets[0].rootTopic;
+    root.illustrationId = "coffee";
+    for (const id of THEME_ILLUSTRATION_IDS) {
+      expect(decodeURIComponent(themeIllustrationSrc(id, true))).toContain('height="100"');
+      expect(decodeURIComponent(themeIllustrationSrc(id, false))).toContain('height="50"');
+    }
+    for (const paletteId of ["alpine-mist", "deep-space"] as const) {
+      const theme = { ...doc.theme, paletteId };
+      const opaque = serializeToSvg({ ...doc, theme });
+      expect(opaque).toContain('id="theme-paper"');
+      expect(opaque).toContain('transform="scale(2)"');
+      expect(opaque.match(/<defs><g id="theme-art-/g)).toHaveLength(7);
+      expect(serializeToSvg({ ...doc, theme }, { transparentBg: true })).not.toContain("theme-paper");
+      expect(getThemePaper({ ...theme, canvasColor: "#111111FF" })).toBeUndefined();
+      expect(serializeToSvg({ ...doc, theme: { ...theme, showIllustrations: false } })).not.toMatch(/theme-art-|theme-paper/);
+    }
+  });
+});
+
+describe("theme scope and legibility", () => {
+  it("keeps automatic text legible across all skeleton and palette combinations without rewriting explicit colors", () => {
+    const doc = illustratedMap();
+    for (const skeletonId of SKELETON_IDS) {
+      for (const paletteId of PALETTE_IDS) {
+        const theme = { ...doc.theme, skeletonId, paletteId };
+        const { canvasBg } = getThemePalette(theme);
+        for (const node of computeSheetLayout({ ...doc, theme }).nodes.values()) {
+          const background = relativeLuminance(compositeHexOverBg(node.fillColor, canvasBg));
+          const ink = relativeLuminance(node.textColor);
+          const ratio = (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
+          expect(ratio, `${skeletonId}/${paletteId}/${node.id}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+    doc.sheets[0].rootTopic.style = { textColor: "#FAFAFAFF" };
+    expect(computeSheetLayout(doc).nodes.get("root")?.textColor).toBe("#FAFAFAFF");
+  });
+
+  it("replaces only the requested theme axis, including overrides inherited from the document", () => {
+    const theme = { ...JOURNAL_THEME, canvasColor: "#112233FF", branchColors: ["#AABBCCFF"], topicStyles: { mainTopic: { fontSize: 24 } } };
+    expect(applyThemePatch(theme, { handdrawn: true })).toEqual({ ...theme, handdrawn: true });
+    expect(applyThemePatch(theme, { paletteId: "deep-space" })).toEqual({ ...JOURNAL_THEME, paletteId: "deep-space", topicStyles: theme.topicStyles });
+    expect(applyThemePatch(theme, { skeletonId: "classic-cards" })).toEqual({ ...theme, skeletonId: "classic-cards", topicStyles: undefined });
+    const doc = createDocument([createSheet("first", "First", undefined, { theme: BLOCK_PRINT_THEME })], theme);
+    expect(serializeToSvg(doc)).toEqual(serializeToSvg({ ...doc, theme: BLOCK_PRINT_THEME }));
+  });
+
+  it("changes one inheriting sheet by default and all sheets in a single reversible operation when requested", () => {
+    const doc = createDocument([
+      createSheet("first", "First"), createSheet("other", "Other"),
+      createSheet("custom", "Custom", undefined, { theme: { ...BLOCK_PRINT_THEME, canvasColor: "#112233FF" } }),
+    ]);
+    for (const adapter of [new LocalImmerSyncAdapter(doc), new LoroSyncAdapter(doc)]) {
+      const initial = adapter.getDocument();
+      adapter.applyCommand(createThemeCommand(initial, "first", JOURNAL_THEME));
+      const single = adapter.getDocument();
+      expect(single.theme).toEqual(initial.theme);
+      expect(single.sheets[0].theme).toEqual(JOURNAL_THEME);
+      expect(single.sheets.slice(1)).toEqual(initial.sheets.slice(1));
+      const all = createThemeCommand(single, "first", { ...JOURNAL_THEME, paletteId: "deep-space" }, "all");
+      expect(adapter.applyCommand({ type: "batch", commands: [all,
+        { type: "topic/setIllustration", sheetId: "first", topicId: "first-root", illustrationId: "moon" },
+        { type: "topic/setIllustration", sheetId: "first", topicId: "first-b1", illustrationId: "none" },
+      ] })).toBeUndefined();
+      const after = adapter.getDocument();
+      for (const sheet of after.sheets) expect(applyThemePatch(after.theme, sheet.theme)).toEqual({ ...JOURNAL_THEME, paletteId: "deep-space" });
+      expect(after.sheets[0].rootTopic.illustrationId).toBe("moon");
+      expect(after.sheets[1].rootTopic.illustrationId).toBeUndefined();
+      expect(after.sheets[2].rootTopic).toEqual(initial.sheets[2].rootTopic);
+      adapter.undo();
+      expect(adapter.getDocument()).toEqual(single);
+      adapter.redo();
+      expect(adapter.getDocument()).toEqual(after);
+      if (adapter instanceof LoroSyncAdapter) expect(LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot()).getDocument()).toEqual(after);
+    }
+  });
+});

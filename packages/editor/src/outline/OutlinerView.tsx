@@ -28,7 +28,8 @@ import {
   createRichText,
   findTopicLocation,
   generateId,
-  getPalette,
+  applyThemePatch,
+  getThemePalette,
   richTextToPlainText,
   updateRichTextPlainText,
   type MindmapTopic,
@@ -323,10 +324,11 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
     [doc],
   );
-  const palette = useMemo(
-    () => getPalette({ ...doc.theme, ...sheet.theme }.paletteId, isDark ? "dark" : "light"),
-    [doc.theme, sheet.theme, isDark],
-  );
+  const branchColors = useMemo(() => {
+    const theme = applyThemePatch(doc.theme, sheet.theme);
+    const { branches } = getThemePalette(theme, isDark ? "dark" : "light");
+    return theme.rainbowBranches ? branches : branches.slice(0, 1);
+  }, [doc.theme, sheet.theme, isDark]);
   const extraRoots = useMemo<OutlineExtraRoots>(
     () => ({
       floatingTopics: sheet.floatingTopics,
@@ -339,8 +341,8 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     [sheet.rootTopic, searchQuery, tasksOnly, extraRoots],
   );
   const rows = useMemo(
-    () => flattenTree(sheet.rootTopic, palette.branches, visibleIds, extraRoots),
-    [sheet.rootTopic, palette.branches, visibleIds, extraRoots],
+    () => flattenTree(sheet.rootTopic, branchColors, visibleIds, extraRoots),
+    [sheet.rootTopic, branchColors, visibleIds, extraRoots],
   );
   const { topics: collapsibleTopics, anyExpanded } = useMemo(
     () => collectCollapsibleTopics(sheet.rootTopic, extraRoots),

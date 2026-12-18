@@ -68,8 +68,9 @@ export function resolveTopicAppearance(
   const fillColor = fillPattern === "none" ? "#00000000" : style?.fillColor ?? (fillPattern ? branchColor : defaultFill);
   const background = underlineMode ? palette.canvasBg : compositeHexOverBg(fillColor, palette.canvasBg);
   const isDarkBg = isDarkFill(background);
-  const defaultText = token.surface
-    ? readableInk(depth === 0 ? palette.rootFill : tone?.ink ?? branchColor, background)
+  const preferredInk = token.surface
+    ? depth === 0 ? palette.rootFill : tone?.ink ?? branchColor
+    : depth === 0 && fillColor === palette.rootFill ? palette.rootText
     : isDarkBg ? "#FFFFFFFF" : palette.isDark ? "#0F172AFF" : palette.textPrimary;
 
   return {
@@ -78,7 +79,7 @@ export function resolveTopicAppearance(
     strokeColor: style?.strokeColor ?? defaultStroke,
     strokeWidth: style?.strokeWidth ?? (neonGlow && depth === 0 ? 2 : defaultStrokeWidth),
     ...(style?.strokeDash && { strokeDash: style.strokeDash }),
-    textColor: style?.textColor ?? defaultText,
+    textColor: style?.textColor ?? readableInk(preferredInk, background),
     fontSize: style?.fontSize ?? token.fontSize,
     fontWeight: style?.fontWeight ?? token.fontWeight,
     fontFamily: style?.fontFamily,

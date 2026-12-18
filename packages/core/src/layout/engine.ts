@@ -1,5 +1,5 @@
 import RBush from "rbush";
-import { DEFAULT_FLOATING_POSITION, richTextToPlainText } from "../model/document.js";
+import { applyThemePatch, DEFAULT_FLOATING_POSITION, richTextToPlainText } from "../model/document.js";
 import type {
   MindmapDocument,
   MindmapSheet,
@@ -265,7 +265,7 @@ export class LayoutEngine {
     const sheet =
       doc.sheets.find((s) => s.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
     if (!sheet) return null;
-    const mergedTheme: MindmapThemeConfig = { ...doc.theme, ...sheet.theme };
+    const mergedTheme = applyThemePatch(doc.theme, sheet.theme);
     if (
       prevSnap.sheet.id !== sheet.id ||
       prevSnap.sheet.structure !== sheet.structure ||
@@ -337,6 +337,7 @@ export class LayoutEngine {
           prev.href !== next.href ||
           prev.markers !== next.markers ||
           prev.stickerId !== next.stickerId ||
+          prev.illustrationId !== next.illustrationId ||
           prev.labels !== next.labels ||
           prev.properties !== next.properties ||
           prev.callout !== next.callout ||
@@ -385,7 +386,7 @@ export class LayoutEngine {
       const role = st.depth === 0 ? "centralTopic" : st.depth === 1 ? "mainTopic" : "subTopic";
       const illustration = resolveIllustration(skeleton, theme, source, role, st.branchIndex);
       if (illustration !== prevM.illustration) return null;
-      const nextM = measureTopicBox(source, token, this.measurer, st.taskSummary !== undefined, { illustration });
+      const nextM = measureTopicBox(source, token, this.measurer, st.taskSummary !== undefined, { illustration, central: st.depth === 0 });
       if (
         nextM.width !== prevM.width ||
         nextM.height !== prevM.height ||
@@ -436,7 +437,7 @@ export class LayoutEngine {
   private measureSheet(doc: MindmapDocument, sheetId?: string, opts?: LayoutOptions) {
     const sheet =
       doc.sheets.find((s) => s.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
-    const theme: MindmapThemeConfig = { ...doc.theme, ...sheet.theme };
+    const theme = applyThemePatch(doc.theme, sheet.theme);
     const skeleton = getSkeleton(theme.skeletonId);
     const palette = getThemePalette(theme, opts?.appearance);
     const spacingScale = spacingMultiplier(sheet.spacing);
@@ -550,7 +551,7 @@ export class LayoutEngine {
         ) {
           measurements.set(topic.id, cached.measurement);
         } else {
-          const m = measureTopicBox(topic, token, measurer, hasTaskSummary, { illustration });
+          const m = measureTopicBox(topic, token, measurer, hasTaskSummary, { illustration, central: st.depth === 0 });
           measureCache.set(topic.id, {
             isPlain: true,
             titleText,
@@ -566,7 +567,7 @@ export class LayoutEngine {
         if (cached && !cached.isPlain && cached.token === token && cached.hash === hash && cached.measurement.illustration === illustration) {
           measurements.set(topic.id, cached.measurement);
         } else {
-          const m = measureTopicBox(topic, token, measurer, hasTaskSummary, { illustration });
+          const m = measureTopicBox(topic, token, measurer, hasTaskSummary, { illustration, central: st.depth === 0 });
           measureCache.set(topic.id, {
             isPlain: false,
             titleText: "",
@@ -1046,6 +1047,7 @@ export class LayoutEngine {
           const token = tokenForDepth(st?.depth ?? 2);
           return measureTopicBox(styled, token, this.measurer, st?.taskSummary !== undefined, {
             omitInlineProperties: true,
+            central: st?.depth === 0,
             illustration: measurements.get(source.id)?.illustration,
           });
         },

@@ -6,6 +6,7 @@ import {
   projectPitchChart,
   getLocale,
   getPresentationTheme,
+  applyThemePatch,
   getThemePalette,
   guardStalePitchSlidesForDelivery,
   isAllowedImageMimeType,
@@ -2127,7 +2128,7 @@ async function exportLegacyPitchSlidesToPptx(
 ): Promise<void> {
   const { default: PptxGenJS } = await import("pptxgenjs");
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
-  const palette = getThemePalette({ ...doc.theme, ...sheet.theme });
+  const palette = getThemePalette(applyThemePatch(doc.theme, sheet.theme));
   const pptx = new PptxGenJS();
   pptx.layout = "LAYOUT_WIDE";
 

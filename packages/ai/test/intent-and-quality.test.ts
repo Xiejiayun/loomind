@@ -212,6 +212,18 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     expect(adapter.getDocument().theme).toMatchObject(style);
   });
 
+  it("restyles only the selected sheet when multiple sheets inherit the document theme", () => {
+    const doc = createDocument([createSheet("first", "First"), createSheet("next", "Next")]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const style = { paletteId: "deep-space", skeletonId: "illustrated-journal" } as const;
+    applyAiCommandsDetailed(adapter, "next", [{ kind: "setStyle", ...style }], "restyle");
+    expect(adapter.getDocument().theme).toEqual(doc.theme);
+    expect(adapter.getDocument().sheets[0]).toEqual(doc.sheets[0]);
+    expect(adapter.getDocument().sheets[1].theme).toMatchObject(style);
+    adapter.undo();
+    expect(adapter.getDocument()).toEqual(doc);
+  });
+
   it("applies structures, palettes, markers, notes, callouts, properties, edgeLabels, 4-state tasks, citations, summaries, boundaries, relationships, and sheet intent under deterministic single-step Undo", async () => {
     const doc = createDocument([createSheet("s1", "Untitled", createTopic("root", "Untitled"))]);
     const adapter = new LocalImmerSyncAdapter(doc);

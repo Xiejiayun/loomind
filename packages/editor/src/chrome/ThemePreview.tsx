@@ -1,19 +1,19 @@
 import React from "react";
 import {
   createDocument, createSheet, createTopic, getThemePalette, hex8ToCss, serializeToSvg,
-  type MindmapThemeConfig,
+  type MindmapThemeConfig, type ThemeIllustrationId,
 } from "@loomind/core";
 
+const examples: ThemeIllustrationId[] = ["tent", "coffee", "saturn", "bulb"];
 const previewSheet = createSheet("preview", "", createTopic("center", "Aa", {
-  children: ["━━━━", "━━━", "━━━━━", "━━━━", "━━━", "━━━━━"].map((title, index) =>
-    createTopic(`branch-${index}`, title)),
+  children: ["━━━", "━━━━", "━━━━", "━━━"].map((title, index) =>
+    createTopic(`branch-${index}`, title, { illustrationId: examples[index] })),
 }));
 
-export const ThemePreview = React.memo(function ThemePreview({ preset, isDark }: {
+export const ThemePreview = React.memo(function ThemePreview({ preset, appearance }: {
   preset: MindmapThemeConfig;
-  isDark: boolean;
+  appearance?: "dark" | "light";
 }) {
-  const appearance = isDark ? "dark" : "light";
   const palette = getThemePalette(preset, appearance);
   const svg = serializeToSvg(createDocument([previewSheet], preset), {
     padding: 16, appearance, thumbnailSize: { width: 136, height: 62 },

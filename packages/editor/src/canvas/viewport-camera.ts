@@ -250,8 +250,8 @@ export function computeFitCameraForBounds(
 ): CameraState {
   const vw = Math.max(160, Number.isFinite(viewportWidth) ? viewportWidth : 360);
   const vh = Math.max(160, Number.isFinite(viewportHeight) ? viewportHeight : 360);
-  const pad = Math.min(opts?.pad ?? 72, Math.floor(Math.min(vw, vh) * 0.25));
-  const minScale = opts?.minScale ?? 0.25;
+  const pad = Math.min(opts?.pad ?? 72, Math.floor(Math.min(vw, vh) * (vw < 768 ? 0.08 : 0.25)));
+  const minScale = opts?.minScale ?? (vw < 768 ? MIN_CAMERA_SCALE : 0.25);
   const maxScale = opts?.maxScale ?? 1.6;
   const scaleX = (vw - pad) / Math.max(160, bounds.width);
   const scaleY = (vh - pad) / Math.max(120, bounds.height);
