@@ -624,6 +624,11 @@ export interface EditorMessages {
     overviewGridBtn: string;
     overviewGridTitle: string;
     presenterConsole: string;
+    deepDive: string;
+    noDirectCitation: string;
+    noExcerpt: string;
+    diveContext: string;
+    diveClaims: string;
     livingMap: string;
     mapStart: string;
     mapTopics: string;

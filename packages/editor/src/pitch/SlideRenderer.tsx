@@ -142,6 +142,8 @@ export interface ImagePickerTrigger {
   } | null) => boolean;
 }
 
+export const InspectClaimContext = React.createContext<((trigger: HTMLButtonElement, claim?: GroundedText) => void) | null>(null);
+
 export interface SlideRendererProps {
   doc: MindmapDocument;
   sheetId?: string;
@@ -412,6 +414,7 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
   onResearch,
   compact = false,
 }) => {
+  const inspect = React.useContext(InspectClaimContext);
   if (mode === "thumbnail") return null;
 
   const firstRef = grounded.sourceRefs[0];
@@ -428,7 +431,8 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
           fontFamily: theme.fontMono,
         }}
       >
-        [{footNum}]
+        {inspect ? <button type="button" data-pitch-citation="" aria-haspopup="dialog" aria-label={getEditorMessages(locale).pitch.deepDive + " " + footNum}
+          className="cursor-pointer underline underline-offset-2" onClick={event => inspect(event.currentTarget, grounded)}>[{footNum}]</button> : <>[{footNum}]</>}
       </sup>
     );
   }
@@ -706,6 +710,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
 
   const computed = useMemo(() => computeSlideLayout(slide, theme), [slide, theme]);
   const s = computed.normalizedSlide;
+  const inspect = React.useContext(InspectClaimContext);
   const typo = computed.typography;
   const footerText = computed.footerTakeaway ?? fitPitchFooterText(
     doc.sheets.find(value => value.id === (sheetId ?? doc.activeSheetId))?.title ?? "", computed,
@@ -949,10 +954,20 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
 
   const denseText = (
     slot: ComputedPitchTextBox, name: string, rawValue: string, label: string,
-    onCommit: (next: string) => boolean | void, options: { parent?: PitchRect; color?: string; multiline?: boolean; wrapSpaces?: boolean } = {},
+    onCommit: (next: string) => boolean | void, options: { parent?: PitchRect; color?: string; multiline?: boolean; wrapSpaces?: boolean; claim?: GroundedText | true } = {},
   ) => {
     const editWidth = Math.max(280, Math.min(640, slot.rect.w));
     const editHeight = options.multiline ? 150 : Math.max(48, Math.ceil(pt(Math.max(15, slot.fontPt)) * 1.45 + 12));
+    if (mode === "present" && inspect && options.claim) {
+      const claim = options.claim === true ? undefined : options.claim;
+      return <button type="button" key={name} data-pitch-slot={name} data-pitch-inspect="" aria-haspopup="dialog"
+        data-pitch-excerpted={slot.excerpted || undefined} title={pm.deepDive} onClick={event => inspect(event.currentTarget, claim)}
+        className="cursor-pointer overflow-hidden text-left hover:underline focus-visible:-outline-offset-2" style={{
+          ...place(slot.rect, options.parent), fontSize: pt(slot.fontPt), fontWeight: slot.fontWeight,
+          lineHeight: `${slot.lineHeightPx}px`, color: options.color ?? hex8ToCss(theme.textPrimary),
+          whiteSpace: options.wrapSpaces ? "pre-wrap" : "pre", overflowWrap: options.wrapSpaces ? "break-word" : "normal",
+        }}>{options.wrapSpaces ? slot.text : slot.lines.join("\n")}</button>;
+    }
     return <div key={name} data-pitch-slot={name} data-pitch-excerpted={slot.excerpted || undefined} style={{
       ...place(slot.rect, options.parent), fontSize: pt(slot.fontPt), fontWeight: slot.fontWeight,
       lineHeight: `${slot.lineHeightPx}px`, color: options.color ?? hex8ToCss(theme.textPrimary),
@@ -1010,11 +1025,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             className="lm-pitch-card group" style={{ ...place(item.rect), backgroundColor: hex8ToCss(surface),
               boxShadow: `inset 0 0 0 1px ${hex8ToCss(theme.borderHairline)}`, borderRadius: theme.radiusCard }}>
             {item.markerRect && <span aria-hidden="true" style={{ ...place(item.markerRect, item.rect), fontSize: pt(16), lineHeight: "32px", fontWeight: 700, color: accent }}>{s.archetype === "structured-list" || s.variant === "numbered-list" ? `${item.sourceIndex + 1}.` : "•"}</span>}
-            {denseText(item.lead, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "lead"), raw.lead, isZh ? "编辑要点标题" : "Edit bullet lead", next => patch(value => ({ ...value, lead: next })), { parent: item.rect })}
+            {denseText(item.lead, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "lead"), raw.lead, isZh ? "编辑要点标题" : "Edit bullet lead", next => patch(value => ({ ...value, lead: next })), { parent: item.rect, claim: raw.detail ?? true })}
             {item.badge && denseLabel(item.badge, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "badge"), accent, item.rect)}
             {status && item.statusRect && <span style={{ ...place(item.statusRect, item.rect), color: status.color, fontSize: pt(11), lineHeight: "26px", whiteSpace: "nowrap" }}>{status.label}</span>}
             {item.detail && raw.detail && denseText(item.detail, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "detail"), raw.detail.text, isZh ? "编辑要点详情" : "Edit bullet detail", next => patch(value => value.detail ? { ...value, detail: { ...value.detail, text: next } } : value), {
-              parent: item.rect, multiline: true, color: raw.detail.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary),
+              parent: item.rect, claim: raw.detail, multiline: true, color: raw.detail.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary),
             })}
             {raw.detail && denseEvidence(raw.detail, item.evidenceRect, item.rect, layoutInfo.sourceIndex, (result, b) => b.kind === "bullets" ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex && value.detail ? { ...value, detail: applyGapResearchResultToGrounded(value.detail, result, slide.sourceTopicIds[0], isZh) } : value) } : b)}
             {editable && item.controlsRect && source.items.length > 1 && <div data-pitch-control="delete" style={{ ...place(item.controlsRect, item.rect), textAlign: "right" }}><button type="button" aria-label={isZh ? "删除要点" : "Delete bullet"} style={controlStyle}
@@ -1046,7 +1061,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 const raw = rawRow.cells[cell.sourceColumnIndex];
                 return <td key={cell.sourceColumnIndex} style={{ position: "relative", padding: 0, backgroundColor: hex8ToCss(surface), borderBottom: `1px solid ${hex8ToCss(theme.borderHairline)}` }}>
                   {raw ? denseText(cell.text, denseSlotName(layoutInfo.sourceIndex, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), raw.text, isZh ? "编辑单元格" : "Edit table cell", next => updateManualBlock(layoutInfo.sourceIndex, b => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? { ...entry, text: next } : entry) } : value) } : b), {
-                    parent: cell.cellRect, multiline: true, color: raw.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(cell.sourceColumnIndex === 0 ? theme.textPrimary : theme.textSecondary),
+                    parent: cell.cellRect, claim: raw, multiline: true, color: raw.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(cell.sourceColumnIndex === 0 ? theme.textPrimary : theme.textSecondary),
                   }) : denseLabel(cell.text, denseSlotName(layoutInfo.sourceIndex, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), hex8ToCss(theme.textSecondary), cell.cellRect)}
                   {raw && denseEvidence(raw, cell.evidenceRect, cell.cellRect, layoutInfo.sourceIndex, (result, b) => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? applyGapResearchResultToGrounded(entry, result, slide.sourceTopicIds[0], isZh) : entry) } : value) } : b)}
                   {editable && row.controlsRect && visibleIndex === row.cells.length - 1 && source.rows.length > 1 && <div data-pitch-control="delete" style={place(row.controlsRect, cell.cellRect)}><button type="button" aria-label={isZh ? "删除行" : "Delete row"} style={controlStyle} onClick={event => { event.stopPropagation(); updateBlock(layoutInfo.sourceIndex, b => b.kind === "table" ? { ...b, rows: b.rows.filter((_, index) => index !== row.sourceIndex) } : b); }}>×</button></div>}
@@ -1092,10 +1107,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               style={{ ...place(item.imageRect, item.rect), backgroundColor: hex8ToCss(theme.bgSurfaceAlt), color: hex8ToCss(theme.textMuted), borderRadius: `${theme.radiusCard}px ${theme.radiusCard}px 0 0` }} />}
             {item.iconRect && raw.icon && <span aria-hidden="true" style={{ ...place(item.iconRect, item.rect), fontSize: pt(18), color: accent, overflow: "hidden" }}>{raw.icon}</span>}
             {item.badge && denseLabel(item.badge, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "badge"), accent, item.rect)}
-            {denseText(item.title, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "title"), raw.title, isZh ? "编辑卡片标题" : "Edit card title", next => patch(value => ({ ...value, title: next })), { parent: item.rect, color: primary })}
-            {item.body && denseText(item.body, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "body"), raw.body.text, isZh ? "编辑卡片正文" : "Edit card body", next => patch(value => ({ ...value, body: { ...value.body, text: next } })), { parent: item.rect, multiline: true, color: raw.body.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary) })}
+            {denseText(item.title, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "title"), raw.title, isZh ? "编辑卡片标题" : "Edit card title", next => patch(value => ({ ...value, title: next })), { parent: item.rect, claim: raw.body, color: primary })}
+            {item.body && denseText(item.body, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "body"), raw.body.text, isZh ? "编辑卡片正文" : "Edit card body", next => patch(value => ({ ...value, body: { ...value.body, text: next } })), { parent: item.rect, claim: raw.body, multiline: true, color: raw.body.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary) })}
             {item.metric && raw.metric && <>
-              {denseText(item.metric.value, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-value"), raw.metric.value, isZh ? "编辑指标数值" : "Edit metric value", next => patch(value => value.metric ? { ...value, metric: { ...value.metric, value: next } } : value), { parent: item.rect, color: accent })}
+              {denseText(item.metric.value, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-value"), raw.metric.value, isZh ? "编辑指标数值" : "Edit metric value", next => patch(value => value.metric ? { ...value, metric: { ...value.metric, value: next } } : value), { parent: item.rect, claim: raw.body, color: accent })}
               {item.metric.unit && denseLabel(item.metric.unit, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-unit"), hex8ToCss(theme.textSecondary), item.rect)}
               {item.metric.delta && denseLabel(item.metric.delta, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-delta"), hex8ToCss(raw.metric.delta?.trim().startsWith("-") ? theme.semanticDanger : theme.semanticOk), item.rect)}
               {item.metric.sample && denseLabel(item.metric.sample, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-sample"), hex8ToCss(theme.textMuted), item.rect)}
@@ -1675,6 +1690,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                     parent: rect,
                     color: hex8ToCss(theme.textPrimary),
                     multiline: true,
+                    claim: rawQuote?.implication ?? true,
                     wrapSpaces: true,
                   },
                 )}
@@ -2145,6 +2161,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   {block.caption?.text || pm.visualMediaPlaceholder}
                 </div>
               )}
+              {mode === "present" && inspect && block.mediaKind === "chart" && <button type="button" data-pitch-inspect="chart"
+                aria-label={pm.chart.data} aria-haspopup="dialog" title={pm.deepDive} onClick={event => inspect(event.currentTarget, block.caption)}
+                className="absolute inset-0 cursor-pointer rounded-md hover:ring-2 hover:ring-inset focus-visible:-outline-offset-2" />}
             </div>
             {mediaLayout.caption && denseLabel(mediaLayout.caption,
               denseSlotName(layoutInfo.sourceIndex, "media", "caption"), hex8ToCss(theme.textMuted), rect)}
@@ -2584,7 +2603,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         <h1 style={{ margin: 0, fontFamily: theme.fontDisplay }}>
           {denseText(computed.headerLayout.headline, denseSlotName(s.slideId, "header", "headline"), slide.headline,
             isZh ? "编辑幻灯片主标题" : "Edit slide headline", next => onPatchSlide?.({ headline: next, userEdited: true }, { manualContent: true }),
-            { parent: computed.headerRect, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textPrimary) })}
+            { parent: computed.headerRect, claim: true, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textPrimary) })}
         </h1>
         {computed.headerLayout.subheadline && denseText(computed.headerLayout.subheadline, denseSlotName(s.slideId, "header", "subheadline"), slide.subheadline ?? "",
           isZh ? "编辑副标题" : "Edit slide subtitle", next => onPatchSlide?.({ subheadline: next, userEdited: true }, { manualContent: true }),
@@ -2604,7 +2623,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         <div aria-hidden="true" style={{ position: "absolute", inset: "0 0 auto", height: 1, backgroundColor: hex8ToCss(isHero || isDivider ? "#FFFFFF29" : theme.borderHairline) }} />
         {s.footerTakeaway ? denseText(footerText, denseSlotName(s.slideId, "footer", "takeaway"), slide.footerTakeaway?.text ?? s.footerTakeaway.text,
           isZh ? "编辑页脚结论" : "Edit footer takeaway", next => onPatchSlide?.({ footerTakeaway: { ...(slide.footerTakeaway ?? s.footerTakeaway!), text: next }, userEdited: true }, { manualContent: true }),
-          { parent: computed.footerRect, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textSecondary) })
+          { parent: computed.footerRect, claim: slide.footerTakeaway ?? true, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textSecondary) })
           : denseLabel(footerText, denseSlotName(s.slideId, "footer", "takeaway"), hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textMuted), computed.footerRect)}
         {s.footerTakeaway && computed.footerEvidenceRect && <div data-pitch-evidence="true" style={place(computed.footerEvidenceRect, computed.footerRect)}>
           <EpistemicFootprint grounded={s.footerTakeaway} theme={theme} locale={locale} compact showBadges={showEpistemicBadges}
