@@ -89,6 +89,7 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 
 ### Pitch Mode 2.0 & Fullscreen Outliner
 - **Pitch Mode**: Automatically compiles your mind map into polished presentation slides with speaker notes and exports directly to **`.pptx`**.
+- **Living map**: Choose **Present from map** to open a branch, explore its linked topics and jump to a slide. Click the branch breadcrumb or press `M` during playback to revisit the map; `Esc` returns to the same slide. Hidden slides and unrelated topics stay out of this view.
 - **Dual-View Sync**: Switch seamlessly between the infinite canvas, docked outline sidebar (`⌘O`), and fullscreen Outliner, complete with Zen focus mode, Markdown note cards, and task filtering.
 
 ### Lossless Import & Export

@@ -43,6 +43,7 @@ import {
   Maximize2,
   MessageSquareText,
   MoreHorizontal,
+  Network,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -118,6 +119,8 @@ import {
 import { SlideStage, SlideThumbnail } from "./SlideStage.js";
 import { StoryboardPanel } from "./StoryboardPanel.js";
 import { ChartDataNotes } from "./ChartDataNotes.js";
+import { LivingMap, PresentationPanel } from "./LivingMap.js";
+import { buildStoryMap } from "./presentation-map.js";
 import { getSlideChartData } from "./chart-presentation.js";
 import { capturePitchSlideTarget, getPitchSourceSlideIndices, isPitchSlideTargetCurrent, isPitchSlideViewCurrent, type PitchSlideTarget } from "./source-target.js";
 import { SpeakerScriptPreview, SpeakerScriptView } from "./SpeakerScriptPreview.js";
@@ -653,6 +656,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [mode, setMode] = useState<PitchStudioMode>("studio");
   const [slideIdx, setSlideIdx] = useState(0);
   const [presentIdx, setPresentIdx] = useState(0);
+  const [presentPanel, setPresentPanel] = useState<"map" | null>(null);
+  const [followMap, setFollowMap] = useState(false);
+  const mapTrigger = useRef<HTMLButtonElement>(null);
   const [railOpen, setRailOpen] = useState(() =>
     typeof window === "undefined" ? true : window.innerWidth >= 768,
   );
@@ -900,6 +906,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const slides = resolvedDeck.slides;
   const presentableEntries = useMemo(() => slides.map((slide, sourceIndex) => ({ slide, sourceIndex })).filter(entry => !entry.slide.hidden), [slides]);
   const presentableSlides = useMemo(() => presentableEntries.map(entry => entry.slide), [presentableEntries]);
+  const storyBranches = useMemo(() => mode === "present" && (followMap || presentPanel === "map")
+    ? buildStoryMap(sheet, presentableSlides, t.pitch.mapMain) : [], [followMap, mode, presentPanel, presentableSlides, sheet, t.pitch.mapMain]);
   const safeSlideIdx = Math.max(0, Math.min(slideIdx, Math.max(0, slides.length - 1)));
   const currentSlide = slides[safeSlideIdx];
   const slideOwner = useMemo(() => ({ sheetId: sheet.id, index: safeSlideIdx, mode, readOnly, deckStreaming }), [sheet.id, safeSlideIdx, mode, readOnly, deckStreaming]);
@@ -946,9 +954,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     if (presentableSlides.length === 0) return;
     const index = presentableEntries.findIndex(entry => entry.sourceIndex === safeSlideIdx);
     setPresentIdx(Math.max(0, index));
+    setOverviewGridOpen(false);
     setMode("present");
   };
   const leavePresentation = useCallback(() => {
+    setFollowMap(false);
+    setPresentPanel(null);
     const index = presentableEntries[safePresentIdx]?.sourceIndex;
     if (index !== undefined) setSlideIdx(index);
     setMode("studio");
@@ -1908,6 +1919,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       if (sourceEditorSessionRef.current) return;
       // The modal actions popover owns Escape, Tab and navigation while open.
       if (footerActionsOpen) return;
+      if (mode === "present" && presentPanel) {
+        if (presentPanel === "map" && e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          setPresentPanel(null);
+        }
+        return;
+      }
 
       // Radix owns the modal overview's Tab/Escape handling. Do not let the
       // parent presentation consume navigation keys while that dialog is open.
@@ -2021,6 +2039,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         e.preventDefault();
         setProposalView("slide");
         setOverviewGridOpen((v) => !v);
+      } else if (mode === "present" && e.key.toLowerCase() === "m" && !presentBlackout) {
+        e.preventDefault();
+        setPresentPanel("map");
       } else if (mode === "present" && (e.key === "b" || e.key === "B")) {
         e.preventDefault();
         setPresentBlackout((v) => !v);
@@ -2063,6 +2084,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     addMenuOpen,
     footerActionsOpen,
     overviewGridOpen,
+    presentPanel,
     closeOverview,
     presentNotesOpen,
     closePresentNotes,
@@ -2270,6 +2292,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </div>
         {aiError && <p role="alert" className="shrink-0 bg-red-500/15 px-4 py-2 text-sm text-red-200">{aiError}</p>}
 
+        {followMap && <button type="button" data-pitch-path="" onClick={() => setPresentPanel("map")}
+          className="mx-auto flex min-h-9 max-w-full shrink-0 items-center gap-2 rounded-full px-4 text-xs text-indigo-200 hover:bg-white/10">
+          <Network className="size-4 shrink-0" /><span className="truncate">{storyBranches.find(branch => branch.pages.includes(safePresentIdx))?.title}</span>
+          <ChevronRight className="size-3 shrink-0" /><span className="truncate text-slate-400">{t.pitch.archetypeNames[presentSlide.archetype]}</span>
+        </button>}
         <div className="relative flex min-h-0 flex-1 items-center justify-center p-2 sm:p-4">
           <div className="flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center">
             <SlideStage
@@ -2379,6 +2406,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             </aside>
           )}
         </div>
+
+        {presentPanel === "map" && <PresentationPanel title={t.pitch.livingMap} returnTo={mapTrigger} onClose={() => setPresentPanel(null)}>
+          <LivingMap title={resolvedDeck.title} branches={storyBranches} slides={presentableSlides} current={safePresentIdx}
+            onChoose={index => { setPresentIdx(index); setFollowMap(true); setPresentPanel(null); }} />
+        </PresentationPanel>}
 
         {/* Blackout Audience Curtain (Key: B) */}
         {presentBlackout && (
@@ -2525,6 +2557,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               </button>
             </div>
             <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
+              <button ref={mapTrigger} type="button" data-pitch-action="living-map" aria-label={t.pitch.livingMap}
+                title={t.pitch.livingMap + " (M)"} aria-haspopup="dialog" onClick={() => setPresentPanel("map")}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full px-2 text-indigo-200 hover:bg-white/15">
+                <Network className="size-4" /><span className="hidden xl:inline">{t.pitch.livingMap}</span>
+              </button>
               <button ref={presentContentTriggerRef} type="button" data-pitch-action="present-full-content"
                 aria-haspopup="dialog" disabled={deckStreaming} onClick={event => openPresentSourceReader(event.currentTarget)}
                 className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-3 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-45">
@@ -2943,6 +2980,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           >
             <Download className="h-3.5 w-3.5" />
             {t.pitch.exportPptx}
+          </button>
+
+          <button type="button" data-pitch-action="start-map" aria-label={t.pitch.mapStart} title={t.pitch.mapStart}
+            onClick={() => { enterPresentation(); setPresentPanel("map"); }} disabled={deckStreaming || presentableSlides.length === 0}
+            className="inline-flex items-center gap-1 rounded-full border border-indigo-400/40 bg-indigo-500/10 px-3 py-1 font-semibold text-indigo-700 hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-200">
+            <Network className="size-4" /><span className="hidden sm:inline">{t.pitch.mapStart}</span>
           </button>
 
           {/* Present Button */}
