@@ -59,6 +59,14 @@ for (const fixture of fixtures.filter(fixture => fixture.scope === "8b")) {
           } else expect(displayed, "Studio and Present use the same display lines").toEqual(studio.get(rawSlideIndex));
         }
         for (const [rawBlockIndex, block] of slide.blocks.entries()) {
+          if (block.kind === "quote") {
+            const quote = computeSlideLayout(slide, getPresentationTheme(theme)).blockRects.find(entry => entry.sourceIndex === rawBlockIndex)?.quoteLayout;
+            if (!quote) throw new Error("Expected a computed quote layout");
+            for (const [part, slot] of [["card", quote.verbatim], ["attribution", quote.attribution]] as const) {
+              const name = `pitch:${rawBlockIndex}:quote:${part}`;
+              expect(slots.find(item => item.name === name)?.fontPx, name).toBeCloseTo(slot.fontPt * 120 / 72, 1);
+            }
+          }
           if (block.kind !== "visual-media" || block.mediaKind === "image" || !block.caption) continue;
           const caption = slots.find(slot => slot.name === `pitch:${rawBlockIndex}:media:caption`);
           expect(caption, "Every chart/equation caption has a measured shared text slot").toBeDefined();

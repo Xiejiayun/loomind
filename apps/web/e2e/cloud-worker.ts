@@ -40,6 +40,7 @@ const CLOUD_TABLES = [
   "mindmap_cross_links",
   "mindmap_topic_index",
   "api_tokens",
+  "billing_webhook_events",
   "account_entitlements",
   "workspace_template_blocks",
   "workspace_templates",
