@@ -32,6 +32,8 @@ async function openLivePitch(page: Page) {
       metric: { value: "3", sample: "12 interviews" }, body: { text: "Completed the task", epistemic: "source",
         sourceRefs: [{ topicId: "pilot", field: "citation", citationId: citation.id, locator: citation.locator }] } }] }],
   };
+  deck.qaBrief = [{ id: "qa-review", persona: "Sponsor", question: "What limits this pilot?", relatedSlideIds: ["plan"],
+    suggestedAnswer: { text: "Review eligibility", epistemic: "synthesis", sourceRefs: [] }, prepGap: "Confirm eligibility criteria" }];
   sheet.pitchDeck = deck;
   await openBlankEditor(page);
   const importing = await openFileDialog(page, "Import");
@@ -120,4 +122,38 @@ test("directs the original deck, keeps the current page when shortening, and rev
   await page.locator('[data-pitch-route="explore"]').click();
   await action(page, "start-route").click();
   await expect(page.locator("[data-pitch-map]")).toBeVisible();
+});
+
+async function openCopilot(page: Page) {
+  const opened = page.waitForEvent("popup");
+  await action(page, "copilot").click();
+  const presenter = await opened;
+  await expect(presenter.locator("[data-pitch-copilot]")).toBeVisible();
+  return presenter;
+}
+
+test("isolates speaker notes, pacing, Q&A and live objections from the audience while driving the deck", async ({ page }) => {
+  await openLivePitch(page);
+  await page.getByRole("button", { name: "Present", exact: true }).first().click();
+  const presenter = await openCopilot(page);
+  await expect(presenter.getByText("Presenter only")).toBeVisible();
+  await expect(presenter.getByText(/What limits this pilot/)).toBeVisible();
+  await expect(presenter.locator("[data-copilot-pace]")).toBeVisible();
+  await presenter.getByRole("button", { name: "Evidence gap", exact: true }).click();
+  await presenter.getByRole("textbox", { name: "Objection" }).fill("Discuss pricing privately");
+  await presenter.getByRole("button", { name: "Record", exact: true }).click();
+  await expect(presenter.getByText("Discuss pricing privately")).toBeVisible();
+  await page.keyboard.press("n");
+  await expect(page.locator("body")).not.toContainText(/Presenter only|Discuss pricing privately|What limits this pilot|Confirm eligibility criteria/);
+  await presenter.locator("[data-copilot-jump]").click();
+  await expect(stage(page)).toContainText("Pilot results");
+  await expect(presenter.locator("[data-copilot-jump]")).toContainText("Approve rollout");
+  await presenter.close();
+  await expect(action(page, "copilot")).toBeVisible();
+  const reopened = await openCopilot(page);
+  await expect(reopened.getByText("Discuss pricing privately")).toBeVisible();
+  await reopened.getByRole("button", { name: "Back to Studio" }).click();
+  await expect.poll(() => reopened.isClosed()).toBe(true);
+  await expect(action(page, "director")).toBeVisible();
+  await expect(stage(page)).toContainText("Pilot results");
 });
