@@ -1,5 +1,12 @@
+import { categories, catalogJson } from "../generated/illustrations/catalog.js";
+import { emojiIds } from "../generated/illustrations/emoji.js";
+import { fluentIds } from "../generated/illustrations/ids.js";
 import { getLocale, type Locale } from "../i18n.js";
-import { richTextToPlainText, THEME_ILLUSTRATION_IDS, type MindmapTopic, type ThemeIllustrationId } from "../model/document.js";
+import {
+  JOURNAL_ILLUSTRATION_IDS, richTextToPlainText, THEME_ILLUSTRATION_IDS,
+  type FluentIllustrationId, type JournalIllustrationId, type MindmapTopic, type ThemeIllustrationId,
+} from "../model/document.js";
+import { isFluentIllustration } from "./illustration-data.js";
 
 function artwork(
   zh: string, traditional: string, en: string, ja: string, ko: string,
@@ -25,7 +32,7 @@ const library = {
   sprout: artwork("新芽", "新芽", "Sprout", "芽生え", "새싹", "Brote", "Pousse", "Keimling", "Broto", "Росток",
     "习惯|習慣|成长|成長|养成|花园|花園|环保|環保|habit|habits|growth|garden|gardening|sustainability|習慣|습관|crecimiento|croissance|wachstum|crescimento|рост"),
   target: artwork("目标", "目標", "Target", "目標", "목표", "Objetivo", "Objectif", "Ziel", "Meta", "Цель",
-    "目的|愿景|願景|指标|指標|战略|戰略|goal|goals|targets|objectives|vision|strategy|okr|okrs|kpi|objetivos|objectifs|ziele|metas|цели"),
+    "目的|愿景|願景|指标|指標|战略|戰略|策略|goal|goals|targets|objectives|vision|strategy|okr|okrs|kpi|objetivos|objectifs|ziele|metas|цели"),
   bulb: artwork("灯泡", "燈泡", "Light bulb", "電球", "전구", "Bombilla", "Ampoule", "Glühbirne", "Lâmpada", "Лампочка",
     "灵感|靈感|想法|创意|創意|思路|创新|創新|头脑风暴|腦力激盪|idea|ideas|insight|insights|inspiration|brainstorm|brainstorming|innovation|アイデア|아이디어|idée|idées|ideen|ideias|идеи"),
   checklist: artwork("清单", "清單", "Checklist", "チェックリスト", "체크리스트", "Lista", "Liste", "Checkliste", "Lista", "Список",
@@ -43,7 +50,7 @@ const library = {
   palette: artwork("调色板", "調色盤", "Palette", "パレット", "팔레트", "Paleta", "Palette", "Palette", "Paleta", "Палитра",
     "设计|設計|美术|美術|配色|颜色|顏色|绘画|繪畫|海报|海報|插画|插畫|art|design|painting|drawing|colors|colours|poster|illustration|デザイン|디자인|diseño|gestaltung|дизайн"),
   music: artwork("音乐", "音樂", "Music", "音楽", "음악", "Música", "Musique", "Musik", "Música", "Музыка",
-    "演出|乐器|樂器|歌曲|声音|聲音|播放|录音|錄音|播客|songs|song|audio|sound|concert|podcast|playlist|guitar|ライブ|공연"),
+    "演出|乐器|樂器|歌曲|声音|聲音|播放|录音|錄音|播客|songs|song|audio|sound|concert|podcast|playlist|ライブ|공연"),
   heart: artwork("爱心", "愛心", "Heart", "ハート", "하트", "Corazón", "Cœur", "Herz", "Coração", "Сердце",
     "健康|关怀|關懷|喜爱|喜愛|感谢|感謝|心情|运动|運動|幸福|情绪|情緒|health|love|wellbeing|wellness|fitness|exercise|thanks|gratitude|mood|건강|salud|santé|gesundheit|saúde|здоровье"),
   clock: artwork("时钟", "時鐘", "Clock", "時計", "시계", "Reloj", "Horloge", "Uhr", "Relógio", "Часы",
@@ -82,39 +89,210 @@ const library = {
     "目镜|目鏡|eyepiece|ocular|oculaire|okular|окуляре"),
   constellation: artwork("星座", "星座", "Constellation", "星座", "별자리", "Constelación", "Constellation", "Sternbild", "Constelação", "Созвездие",
     "星图|星圖|星星|constellations|stars|constelaciones|sternbilder|constelações|созвездия"),
-} satisfies Record<ThemeIllustrationId, ReturnType<typeof artwork>>;
+} satisfies Record<JournalIllustrationId, ReturnType<typeof artwork>>;
 
-export function getIllustrationLabel(id: ThemeIllustrationId, locale: Locale = getLocale()): string {
-  return library[id].labels[locale];
+type FluentEntry = { category: string; labels: Record<Locale, string>; tags: string };
+let fluentCatalog: Record<FluentIllustrationId, FluentEntry> | undefined;
+
+function getFluentCatalog(): Record<FluentIllustrationId, FluentEntry> {
+  return fluentCatalog ??= JSON.parse(catalogJson);
 }
 
+export function getIllustrationLabel(id: ThemeIllustrationId, locale: Locale = getLocale()): string {
+  return isFluentIllustration(id) ? getFluentCatalog()[id].labels[locale] : library[id].labels[locale];
+}
+
+export function getIllustrationCategories(locale: Locale = getLocale()) {
+  return [
+    { id: "journal", label: getIllustrationLabel("sketchbook", locale) },
+    ...Object.entries(categories).map(([id, labels]) => ({ id, label: labels[locale] })),
+  ];
+}
+
+export function illustrationFromEmoji(value: unknown): ThemeIllustrationId | undefined {
+  if (typeof value !== "string" || value.length > 24) return;
+  const emoji = value.trim().replace(/[\uFE0F\p{Emoji_Modifier}]/gu, "");
+  if (Object.hasOwn(emojiIds, emoji)) return emojiIds[emoji];
+}
+
+const concepts: Partial<Record<FluentIllustrationId, string>> = {
+  "fluent-robot": "人工智能|人工智慧|机器学习|機器學習|深度学习|深度學習|大模型|生成式 AI|智能体|智能體|AI|LLM|GPT|artificial intelligence|machine learning|deep learning|robotics|人工知能|인공지능|inteligencia artificial|intelligence artificielle|künstliche intelligenz|inteligência artificial|искусственный интеллект",
+  "fluent-brain": "大脑|大腦|脑科学|神经科学|心理|认知|認知|记忆力|思维|思維|neuroscience|cognition|memory|psychology|mental health",
+  "fluent-dna": "基因|遗传|遺傳|双螺旋|雙螺旋|生物技术|生物技術|genetics|genome|genomics|genes|biotechnology|double helix",
+  "fluent-microscope": "生物|细胞|細胞|微观|微觀|biology|cells|microbiology",
+  "fluent-test-tube": "化学|化學|实验|實驗|chemistry|experiment|experiments|laboratory",
+  "fluent-atom-symbol": "物理|量子|physics|quantum",
+  "fluent-stethoscope": "医疗|醫療|医学|醫學|诊断|診斷|体检|體檢|medicine|healthcare|diagnosis|medical",
+  "fluent-school": "教育|教学|教學|教师|教師|老师|老師|课堂|課堂|校园|校園|teacher|teachers|teaching|classroom|campus",
+  "fluent-graduation-cap": "毕业|畢業|大学|大學|高考|学位|學位|学生|學生|graduation|college|university|degree|student|students",
+  "fluent-locked": "隐私|隱私|加密|密码|密碼|privacy|encryption|password|passwords",
+  "fluent-shield": "安全|防护|防護|保障|security|safety|cybersecurity|protection",
+  "fluent-warning": "风险|風險|警告|注意事项|注意事項|risk|risks|caution",
+  "fluent-red-question-mark": "疑问|疑問|问答|問答|常见问题|常見問題|faq|faqs|open questions|questions and answers",
+  "fluent-cloud": "云计算|雲端運算|云服务|雲服務|cloud computing|cloud services",
+  "fluent-gear": "自动化|自動化|机械|機械|设置|設定|automation|settings|configuration|engineering",
+  "fluent-mobile-phone": "手机|手機|移动端|行動裝置|smartphone|mobile|phone|android|ios",
+  "fluent-video-game": "游戏|遊戲|电竞|電競|gaming|games|game design",
+  "fluent-package": "库存|庫存|仓储|倉儲|包装|包裝|inventory|packaging|warehouse",
+  "fluent-delivery-truck": "物流|配送|快递|快遞|供应链|供應鏈|logistics|shipping|delivery|supply chain",
+  "fluent-shopping-cart": "购物|購物|采购|採購|电商|電商|零售|shopping|retail|ecommerce|e commerce",
+  "fluent-credit-card": "支付|付款|结账|結帳|payment|payments|checkout|billing",
+  "fluent-megaphone": "营销|行銷|推广|推廣|宣传|宣傳|广告|廣告|marketing|promotion|advertising",
+  "fluent-bust-in-silhouette": "用户画像|使用者画像|目标用户|目标客户|目标受众|目標受眾|persona|personas|target audience",
+  "fluent-speech-balloon": "用户体验|使用者體驗|用户反馈|客户反馈|客服|访谈|訪談|user experience|ux|feedback|customer service",
+  "fluent-chart-increasing": "营收|營收|盈利|销售额|銷售額|业绩|業績|revenue|profit|sales growth",
+  "fluent-factory": "制造业|製造業|生产线|生產線|工业|工業|manufacturing|production line|industry",
+  "fluent-building-construction": "建筑|建築|施工|architecture|construction",
+  "fluent-balance-scale": "法律|法规|法規|合规|合規|公平|law|legal|compliance|justice",
+  "fluent-handshake": "合作伙伴|合作夥伴|商务合作|谈判|談判|partnership|negotiation|agreement",
+  "fluent-recycling-symbol": "回收|循环经济|循環經濟|低碳|减排|減排|可持续|永續|recycling|carbon reduction",
+  "fluent-thermometer": "气候|氣候|气温|氣溫|变暖|暖化|climate|global warming|temperature",
+  "fluent-battery": "储能|儲能|电量|電量|续航|續航|energy storage|battery life",
+  "fluent-soccer-ball": "足球|世界杯|世界盃|football|soccer|world cup",
+  "fluent-basketball": "篮球|籃球|NBA|basketball",
+  "fluent-person-running": "跑步|晨跑|马拉松|馬拉松|running|jogging|marathon",
+  "fluent-person-lifting-weights": "健身|体能|體能|力量训练|力量訓練|workout|weightlifting|strength training",
+  "fluent-green-salad": "营养|營養|饮食|飲食|nutrition|diet|healthy eating",
+  "fluent-airplane": "飞机|飛機|航空|机场|機場|airport|aviation|airplane",
+  "fluent-high-speed-train": "高铁|高鐵|铁路|鐵路|railway|high speed rail",
+  "fluent-vertical-traffic-light": "交通|通勤|路况|路況|traffic|transportation|commute",
+  "fluent-beach-with-umbrella": "海滩|海灘|沙滩|沙灘|海边|海邊|beach|seaside",
+  "fluent-globe-showing-asia-australia": "地球|全球|地理|全球化|earth|geography|globalization",
+  "fluent-water-wave": "海洋|海浪|海水|ocean|waves|sea",
+  "fluent-sauropod": "恐龙|恐龍|dinosaur|dinosaurs",
+  "fluent-paw-prints": "宠物|寵物|pet|pets",
+  "fluent-cat": "猫咪|貓咪|小猫|小貓|cats|kitten|kittens",
+  "fluent-dog": "狗狗|小狗|犬类|犬類|dogs|puppy|puppies",
+};
+
+const eastern = /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const generalTerms = new Set([
   "计划", "計畫", "规划", "規劃", "行程", "日程", "时间", "時間", "工作", "清单", "清單", "准备", "準備",
   "plan", "plans", "planning", "schedule", "agenda", "time", "work", "checklist", "予定", "일정", "план",
 ]);
-const keywords = THEME_ILLUSTRATION_IDS.flatMap(id => {
-  const { labels, aliases } = library[id];
-  return [...new Set([...Object.values(labels), ...aliases.split("|")].map(normalize))].map(word => ({
-    id, word, general: generalTerms.has(word),
-    match: /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(word) ? word : ` ${word} `,
-  }));
-}).sort((first, second) => Number(first.general) - Number(second.general) || second.word.length - first.word.length);
+const broadTerms = new Set([
+  "学习", "學習", "研究", "探索", "分析", "数据", "數據", "知识", "知識", "设计", "設計", "比赛", "比賽", "运动", "運動",
+  "教育", "课程", "課程", "早餐", "餐饮", "美食", "education", "course", "breakfast", "food", "lunch",
+  "study", "learning", "research", "explore", "analysis", "data", "design", "exercise", "review", "overview",
+]);
+const strength = { tag: 1, general: 2, alias: 3, literal: 4, concept: 5, emoji: 6 };
+type Candidate = { id: ThemeIllustrationId; weight: number };
+let keywords: Map<string, Candidate[]> | undefined;
+
+function getKeywords() {
+  if (keywords) return keywords;
+  const index = new Map<string, Candidate[]>();
+  function add(id: ThemeIllustrationId, terms: string[], weight: number) {
+    for (const term of terms) {
+      const word = normalize(term);
+      if (!word) continue;
+      const list = index.get(word) ?? [];
+      const priority = generalTerms.has(word) || id === "sketchbook" || id === "fluent-notebook"
+        ? Math.min(strength.general, weight) : broadTerms.has(word) ? Math.min(strength.alias, weight) : weight;
+      const current = list.find(item => item.id === id);
+      if (current) current.weight = Math.max(current.weight, priority);
+      else list.push({ id, weight: priority });
+      index.set(word, list);
+    }
+  }
+  for (const id of JOURNAL_ILLUSTRATION_IDS) {
+    add(id, Object.values(library[id].labels), strength.literal);
+    add(id, library[id].aliases.split("|"), strength.literal);
+  }
+  const catalog = getFluentCatalog();
+  for (const id of fluentIds) {
+    add(id, Object.values(catalog[id].labels), strength.literal);
+    if (concepts[id]) add(id, concepts[id].split("|"), strength.concept);
+  }
+  keywords = index;
+  return index;
+}
+
+function rankedMatches(text: string, search = false) {
+  const scores = new Map<ThemeIllustrationId, number>();
+  const term = normalize(text);
+  for (const [emoji] of text.matchAll(/\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*(?:\u200D\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*)*/gu)) {
+    const id = illustrationFromEmoji(emoji);
+    if (id) scores.set(id, strength.emoji * 100);
+  }
+  if (term) {
+    const index = getKeywords();
+    function match(word: string) {
+      const candidates = index.get(word);
+      if (!candidates) return;
+      for (const { id, weight } of candidates) {
+        const score = weight * 100 + (word === term ? 40 : 0) + Math.min(word.length, 32);
+        scores.set(id, Math.max(score, scores.get(id) ?? 0));
+      }
+    }
+    match(term);
+    const words = term.replace(/[\p{Script=Latin}\p{Script=Cyrillic}\p{N}]+/gu, " $& ").trim().split(/ +/);
+    for (let start = 0; start < words.length; start++) {
+      const word = words[start];
+      if (words.length > 1 && (word.length > 1 || eastern.test(word))) match(word);
+      for (let end = start + 2; end <= Math.min(words.length, start + 5); end++) match(words.slice(start, end).join(" "));
+      if (!eastern.test(word)) continue;
+      for (let offset = 0; offset < word.length; offset++) {
+        for (let length = 2; length <= Math.min(12, word.length - offset); length++) match(word.slice(offset, offset + length));
+      }
+    }
+    const prefixOnly = term.length < 3 && !eastern.test(term);
+    const includePartial = search && !(prefixOnly && scores.size);
+    if (includePartial || (!scores.size && term.length > 1)) {
+      const catalog = getFluentCatalog();
+      const exact = `|${term}|`;
+      let tagMatches = 0;
+      for (const id of fluentIds) {
+        const { tags } = catalog[id];
+        if (scores.has(id)) continue;
+        if (tags.includes(exact)) {
+          scores.set(id, strength.tag * 100);
+          tagMatches++;
+        } else if (search && tags.includes(prefixOnly ? `|${term}` : term)) scores.set(id, strength.tag);
+      }
+      if (!search && tagMatches > 1) scores.clear();
+    }
+    if (includePartial) {
+      for (const [word, candidates] of index) {
+        if (prefixOnly ? !word.startsWith(term) : !word.includes(term)) continue;
+        for (const { id, weight } of candidates) {
+          scores.set(id, Math.max(scores.get(id) ?? 0, weight + (word.startsWith(term) ? 10 : 0)));
+        }
+      }
+    }
+  }
+  return [...scores].sort((first, second) => second[1] - first[1]);
+}
+
 const fallbackBranches = ["calendar", "coffee", "plane", "satchel", "camera", "sprout"] as const;
 
-export function searchIllustrations(query: string): readonly ThemeIllustrationId[] {
-  const term = normalize(query);
-  if (!term) return THEME_ILLUSTRATION_IDS;
-  const phrase = ` ${term} `;
-  const matches = new Set<ThemeIllustrationId>();
-  for (const { id, match } of keywords) if (phrase.includes(match)) matches.add(id);
-  for (const { id, word } of keywords) if (word.includes(term)) matches.add(id);
-  return [...matches];
+export function searchIllustrations(query: string, category?: string): readonly ThemeIllustrationId[] {
+  const results = query.trim() ? rankedMatches(query, true).map(([id]) => id) : THEME_ILLUSTRATION_IDS;
+  if (!category) return results;
+  return results.filter(id => (isFluentIllustration(id) ? getFluentCatalog()[id].category : "journal") === category);
 }
 
 export function suggestIllustration(topic: MindmapTopic, branchIndex?: number): ThemeIllustrationId {
-  const title = ` ${normalize(richTextToPlainText(topic.title))} `;
-  const match = keywords.find(item => title.includes(item.match));
-  if (match) return match.id;
+  const matches = rankedMatches(richTextToPlainText(topic.title));
+  const title = matches[0];
+  if (title && topic.illustrationHint && matches.some(([id, score]) =>
+    id === topic.illustrationHint && Math.floor(score / 100) === Math.floor(title[1] / 100))) return topic.illustrationHint;
+  if (title && title[1] >= strength.literal * 100) return title[0];
+  if (topic.illustrationHint) return topic.illustrationHint;
+  const context = rankedMatches([topic.subtitle, ...(topic.labels ?? [])].join(" "))[0];
+  if (context && context[1] >= strength.alias * 100) return context[0];
+  if (topic.children.length >= 2) {
+    const sample = topic.children.slice(0, 8);
+    const votes = new Map<ThemeIllustrationId, number>();
+    for (const child of sample) {
+      const match = rankedMatches(richTextToPlainText(child.title))[0];
+      if (!match || match[1] < strength.literal * 100) continue;
+      const count = (votes.get(match[0]) ?? 0) + 1;
+      if (count > sample.length / 2) return match[0];
+      votes.set(match[0], count);
+    }
+  }
+  if (title) return title[0];
   return branchIndex === undefined ? "sketchbook" : fallbackBranches[branchIndex % fallbackBranches.length];
 }

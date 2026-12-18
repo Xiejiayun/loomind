@@ -158,7 +158,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "イラスト", artTopic: "対象のトピック", autoArt: "自動", noArt: "なし", enableArt: "今の配色でイラスト手帳を使う",
       occupied: "このトピックの画像やステッカーが優先されます。", previousTopic: "前のトピック", nextTopic: "次のトピック",
-      searchArt: "イラストやキーワードを検索",
+      searchArt: "イラストを検索", artCategory: "イラストの分類", moreArt: "さらに表示",
       title: "テーマスタジオ", browse: "ライブラリ", customize: "カスタマイズ", original: "元の図", preview: "プレビュー", apply: "テーマを適用", reset: "元に戻す",
       all: "すべて", light: "ライト", dark: "ダーク", saved: "保存済み", save: "この端末に保存", remove: "保存済みから削除",
       empty: "星を押してテーマや独自の組み合わせをこの端末に保存できます。", storageError: "保存できません。端末の空き容量と上限（24 件）をご確認ください。",

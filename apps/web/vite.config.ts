@@ -72,6 +72,8 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const normalized = id.replace(/\\/g, "/");
+          if (normalized.endsWith("/packages/core/src/generated/illustrations/catalog.ts")) return "artwork-catalog";
+          if (normalized.endsWith("/packages/core/src/generated/illustrations/art.ts")) return "artwork-vectors";
           if (!normalized.includes("/node_modules/")) return;
           if (
             normalized.includes("/node_modules/react/") ||

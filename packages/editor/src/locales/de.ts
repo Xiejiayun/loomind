@@ -128,7 +128,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "Bilder", artTopic: "Bild für Thema", autoArt: "Automatisch", noArt: "Kein Bild", enableArt: "Illustriertes Tagebuch mit diesen Farben verwenden",
       occupied: "Das vorhandene Bild oder der Sticker hat Vorrang.", previousTopic: "Vorheriges Thema", nextTopic: "Nächstes Thema",
-      searchArt: "Bilder oder Stichwörter suchen",
+      searchArt: "Bilder suchen", artCategory: "Bildkategorie", moreArt: "Mehr anzeigen",
       title: "Designstudio", browse: "Bibliothek", customize: "Anpassen", original: "Original", preview: "Vorschau", apply: "Übernehmen", reset: "Zurücksetzen",
       all: "Alle", light: "Hell", dark: "Dunkel", saved: "Favoriten", save: "Auf diesem Gerät speichern", remove: "Aus Favoriten entfernen",
       empty: "Mit dem Stern speicherst du ein Design oder eine eigene Kombination auf diesem Gerät.", storageError: "Prüfe den Gerätespeicher und das Limit von 24 Designs.",

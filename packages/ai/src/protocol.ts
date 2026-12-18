@@ -2,6 +2,7 @@ import { z } from "zod";
 import { normalizeUrlKeyForCitationCheck } from "./citation-url.js";
 import {
   findTopicLocation,
+  illustrationFromEmoji,
   isSafeExternalAssetUrl,
   MindmapStructureSchema,
   MindmapTaskSchema,
@@ -1343,6 +1344,7 @@ export function sanitizeAiMindmapPartialWithStats(
       const sub = node.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS);
       if (sub) clean.subtitle = sub;
     }
+    if (depth <= 1 && illustrationFromEmoji(node.illustrationHint)) clean.illustrationHint = node.illustrationHint;
     if (depth >= 1 && isValidStructure(node.structure)) {
       clean.structure = node.structure;
     }

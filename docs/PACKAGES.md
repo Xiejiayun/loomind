@@ -56,9 +56,13 @@ const svg = serializeToSvg(doc);
 
 用 `createThemeCommand(doc, sheetId, JOURNAL_THEME)` 构造命令，再交给编辑器或同步适配器。多画布默认只修改目标画布，传入第四个参数 `"all"` 才同时更新文档默认主题和已有的画布覆盖，一次撤销即可恢复。底层 `{ type: "theme/set", patch }` 不指定 `sheetId` 时仍修改文档默认主题。读取画布的实际主题请使用 `applyThemePatch(doc.theme, sheet.theme)`：显式切换配色时清空旧的主题底色与分支色，切换骨架时清空旧的主题级节点样式；同一补丁中提供的新样式以及节点自身的样式保留。
 
-`illustrated-journal` 共享 `THEME_ILLUSTRATION_IDS` 中的 36 张本地矢量插画。`suggestIllustration(topic, branchIndex)` 按标题关键词匹配，中心主题不传下标；未匹配时使用手账封面或按分支顺序轮换的默认图。`searchIllustrations(query)` 按多语言名称和关键词查找素材，具体内容优先于“计划”等泛词。`getIllustrationLabel(id, locale)` 返回本地化名称，`themeIllustrationSrc(id, central)` 返回适合中心或分支的 SVG 数据地址。改配色不会重选插画。
+`illustrated-journal` 共享 `THEME_ILLUSTRATION_IDS` 中的 1,133 张本地矢量插画：36 张原有手绘和 1,097 张从 [Microsoft Fluent Emoji Flat](https://icon-sets.iconify.design/fluent-emoji-flat/) 筛选的素材。`getIllustrationCategories(locale)` 返回 9 个分类的 ID 和名称，`searchIllustrations(query, category?)` 支持 10 种语言的名称、关键词和 Emoji，空查询返回全部或该分类的所有素材。`getIllustrationLabel(id, locale)` 返回本地化名称，`themeIllustrationSrc(id, central)` 返回适合中心或分支的 SVG 数据地址。编辑器每次展示 48 张。
 
-用 `{ type: "topic/setIllustration", sheetId, topicId, illustrationId: "coffee" }` 为中心或一级分支指定插画；传 `"none"` 单独隐藏，省略 `illustrationId` 恢复自动。用户图片或贴纸始终优先。`showIllustrations: false` 隐藏插画和纸纹，不删除已指定的素材。备份与 Loomind 的 XMind 扩展只保存选择，不往 `doc.assets` 写入图片。SVG 内嵌矢量，透明背景导出不带纸纹。编辑器的主题工坊仅在应用时提交，可同时撤销配色和插画更改；本机收藏只保存主题配置，不包含节点或文档内容。
+`suggestIllustration(topic, branchIndex)` 为中心（不传下标）和一级分支选图。标题中明确的题材优先于“计划”等泛词。生成插画手账时，模型可在同一次响应里用 `illustrationHint` 提供单个 Emoji。`@loomind/ai` 通过 `illustrationFromEmoji(value)` 将其转换为已知的本地素材 ID，再存入 `MindmapTopic.illustrationHint`；未知值和深层提示会被忽略。标题有歧义时可由提示消歧，信息不足时还会参考副标题、标签和直接子节点的共同题材。均未命中时使用手账封面或按分支顺序轮换的默认图。修改标题文字会清除旧提示，改配色不会重选插画。
+
+用 `{ type: "topic/setIllustration", sheetId, topicId, illustrationId: "coffee" }` 为中心或一级分支指定插画；传 `"none"` 单独隐藏，省略 `illustrationId` 恢复自动。用户图片或贴纸始终优先，自动提示不会覆盖手选或隐藏。`showIllustrations: false` 隐藏插画和纸纹，不删除已指定的素材。备份与 Loomind 的 XMind 扩展仅记录手选和提示 ID，不往 `doc.assets` 写入图片。SVG 内嵌矢量，透明背景导出不带纸纹。编辑器的主题工坊仅在应用时提交，可同时撤销配色和插画更改；本机收藏只保存主题配置，不包含节点或文档内容。
+
+源码仓库在 `pnpm install --frozen-lockfile` 的 `postinstall` 和 `@loomind/core` 构建时运行 `packages/core/scripts/build-illustrations.mjs`，从锁定的 Iconify 与 [Emojibase](https://github.com/milesj/emojibase) 数据包生成本地索引和分块压缩的 SVG。若安装时禁用了脚本，开发前请从根目录运行 `node packages/core/scripts/build-illustrations.mjs`。发布包已包含生成结果和 [第三方许可](../packages/core/ARTWORK-NOTICES.txt)，使用 SDK 不需要另装素材包或访问外部图库。
 
 只需文档模型时可从 `@loomind/core/model` 导入；只需语言状态时可从 `@loomind/core/i18n` 导入。需要 CRDT 时再从 `@loomind/core/loro` 导入 `LoroSyncAdapter` 并传给编辑器的 `adapter`；传输、权限和存储仍由宿主负责。使用 Vite 接入 Loro 时，可参考 `apps/web/vite.config.ts` 中的 `loroStreamingWasmPlugin()`（通过流式 `.wasm?url` 加载并配合 `build.target: "esnext"` 与 `optimizeDeps.exclude: ["loro-crdt"]`）；普通编辑器不需要此插件。
 

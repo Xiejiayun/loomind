@@ -165,7 +165,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "插畫庫", artTopic: "配圖節點", autoArt: "自動配圖", noArt: "無插畫", enableArt: "啟用插畫手帳，保留目前配色",
       occupied: "這個節點已有圖片或貼紙，會優先顯示原圖。", previousTopic: "上一個節點", nextTopic: "下一個節點",
-      searchArt: "搜尋插畫或關鍵字",
+      searchArt: "搜尋插畫", artCategory: "插畫分類", moreArt: "載入更多",
       title: "主題工坊", browse: "主題庫", customize: "自由搭配", original: "原圖", preview: "預覽", apply: "套用主題", reset: "還原",
       all: "全部", light: "淺色", dark: "深色", saved: "收藏", save: "收藏到此裝置", remove: "取消收藏",
       empty: "點選星號，將喜歡的主題或自己的搭配收藏到此裝置。", storageError: "無法更新收藏。請檢查本機儲存空間或 24 個收藏上限。",

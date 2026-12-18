@@ -6,6 +6,7 @@ import {
 
 const examples: ThemeIllustrationId[] = ["tent", "coffee", "saturn", "bulb"];
 const previewSheet = createSheet("preview", "", createTopic("center", "Aa", {
+  illustrationId: "sketchbook",
   children: ["━━━", "━━━━", "━━━━", "━━━"].map((title, index) =>
     createTopic(`branch-${index}`, title, { illustrationId: examples[index] })),
 }));

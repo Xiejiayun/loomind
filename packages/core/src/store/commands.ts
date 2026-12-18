@@ -74,6 +74,7 @@ export type MindmapCommand =
   | { type: "topic/toggleMarker"; sheetId: string; topicId: string; marker: string }
   | { type: "topic/setSticker"; sheetId: string; topicId: string; stickerId?: string }
   | { type: "topic/setIllustration"; sheetId: string; topicId: string; illustrationId?: MindmapTopic["illustrationId"] }
+  | { type: "topic/setIllustrationHint"; sheetId: string; topicId: string; illustrationHint?: MindmapTopic["illustrationHint"] }
   | { type: "topic/setLabels"; sheetId: string; topicId: string; labels: string[] }
   | { type: "topic/toggleTask"; sheetId: string; topicId: string; status?: MindmapTaskStatus | null }
   | { type: "topic/setTask"; sheetId: string; topicId: string; task?: MindmapTask | null }

@@ -901,6 +901,8 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(standardSys).toContain("CONCRETENESS & ANTI-VAGUENESS STANDARD");
     expect(standardSys).toContain("Rich nested milestones on timelines & plans");
     expect(standardSys).toContain("illustrated-journal");
+    expect(standardSys).toContain("illustrationHint");
+    expect(GENERATE_MAP_JSON_SCHEMA.properties.root.properties.illustrationHint).toEqual({ type: "string" });
     expect(standardSys).toContain("apricot-paper");
     expect(GENERATE_MAP_JSON_SCHEMA.properties.recommendedPalette.enum).toContain("apricot-paper");
     expect(GENERATE_MAP_JSON_SCHEMA.properties.recommendedSkeleton.enum).toContain("illustrated-journal");
@@ -926,10 +928,11 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     };
     expect(depth1Item.properties).toBeDefined();
     expect(Object.keys(depth1Item.properties!)).toEqual(
-      expect.arrayContaining(["title", "subtitle", "structure", "properties", "note", "callout", "citations", "children"]),
+      expect.arrayContaining(["title", "subtitle", "illustrationHint", "structure", "properties", "note", "callout", "citations", "children"]),
     );
     const depth2Props = depth1Item.properties!.children?.items?.properties;
     expect(depth2Props).toBeDefined();
+    expect(depth2Props).not.toHaveProperty("illustrationHint");
     expect(Object.keys(depth2Props!)).toEqual(
       expect.arrayContaining(["title", "subtitle", "properties", "note", "children"]),
     );

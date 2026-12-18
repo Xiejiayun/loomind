@@ -296,12 +296,13 @@ const TOPIC_IMAGE_SCHEMA = {
   required: ["url"],
 };
 
-function buildTopicNodeSchema(remainingDepth: number): Record<string, unknown> {
+function buildTopicNodeSchema(remainingDepth: number, mainBranch = false): Record<string, unknown> {
   return {
     type: "object",
     properties: {
       title: { type: "string" },
       subtitle: { type: "string" },
+      ...(mainBranch ? { illustrationHint: { type: "string" } } : {}),
       structure: { type: "string", enum: [...TOPIC_STRUCTURES_ENUM] },
       task: {
         oneOf: [
@@ -369,11 +370,12 @@ export const GENERATE_MAP_JSON_SCHEMA = {
       properties: {
         title: { type: "string" },
         subtitle: { type: "string" },
+        illustrationHint: { type: "string" },
         note: { type: "string" },
         callout: { type: "string" },
         properties: { type: "array", items: TOPIC_PROPERTY_ITEM_SCHEMA },
         image: TOPIC_IMAGE_SCHEMA,
-        children: { type: "array", items: buildTopicNodeSchema(3) },
+        children: { type: "array", items: buildTopicNodeSchema(3, true) },
       },
       required: ["title"],
     },

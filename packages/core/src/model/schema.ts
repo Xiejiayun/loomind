@@ -43,6 +43,7 @@ export const TopicShapeSchema = z.enum([
 export const SkeletonIdSchema = z.enum(SKELETON_IDS);
 export const PaletteIdSchema = z.enum(PALETTE_IDS);
 export const IllustrationChoiceSchema = z.enum([...THEME_ILLUSTRATION_IDS, "none"]);
+export const IllustrationHintSchema = z.enum(THEME_ILLUSTRATION_IDS);
 
 export const RichTextMarkSchema = z.object({
   type: z.enum(["bold", "italic", "strike", "code", "textStyle", "highlight", "link"]),
@@ -165,6 +166,7 @@ export const MindmapTopicSchema: z.ZodType<MindmapTopic> = z.lazy(() =>
     markers: z.array(z.string()).optional(),
     stickerId: z.string().optional(),
     illustrationId: IllustrationChoiceSchema.optional(),
+    illustrationHint: IllustrationHintSchema.optional(),
     labels: z.array(z.string().max(24)).max(6).optional(),
     task: MindmapTaskSchema.optional(),
     properties: z.array(TopicPropertySchema).max(8).optional(),

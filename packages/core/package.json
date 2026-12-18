@@ -15,7 +15,7 @@
     "./model": "./src/model/index.ts",
     "./loro": "./src/store/loro-adapter.ts"
   },
-  "files": ["dist", "LICENSE"],
+  "files": ["dist", "LICENSE", "ARTWORK-NOTICES.txt"],
   "publishConfig": {
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
@@ -48,7 +48,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node scripts/build-illustrations.mjs && tsc -p tsconfig.build.json",
     "prepack": "node --run build",
     "typecheck": "tsc --noEmit"
   },
@@ -63,6 +63,8 @@
     "zustand": "^5.0.3"
   },
   "devDependencies": {
-    "d3-flextree": "^2.1.2"
+    "@iconify-json/fluent-emoji-flat": "1.2.6",
+    "d3-flextree": "^2.1.2",
+    "emojibase-data": "18.0.0"
   }
 }

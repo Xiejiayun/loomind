@@ -338,6 +338,7 @@ export class LayoutEngine {
           prev.markers !== next.markers ||
           prev.stickerId !== next.stickerId ||
           prev.illustrationId !== next.illustrationId ||
+          prev.illustrationHint !== next.illustrationHint ||
           prev.labels !== next.labels ||
           prev.properties !== next.properties ||
           prev.callout !== next.callout ||
@@ -348,6 +349,10 @@ export class LayoutEngine {
           return false;
         }
         changedAncestors.add(next.id);
+        if (prevSnap.measurements.get(next.id)?.illustration && !next.illustrationId &&
+          next.children.some((child, index) => child.title !== prev.children[index].title)) {
+          changedTopics.set(next.id, next);
+        }
       }
       if (!next.collapsed && prev.children !== next.children) {
         for (let i = 0; i < next.children.length; i++) {

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   applyThemePatch, BLOCK_PRINT_THEME, compositeHexOverBg, computeSheetLayout, createDocument, createRichText,
-  createSheet, createThemeCommand, createTopic, exportToXMind, getIllustrationLabel, getLocale, getSkeleton,
+  createSheet, createThemeCommand, createTopic, exportToXMind, getIllustrationCategories, getIllustrationLabel, getLocale, getSkeleton,
   getTemplate, getTemplateInfo, getThemePalette, getThemePaper, importFromXMind, importLoomindBackup, JOURNAL_THEME,
-  LayoutEngine, LocalImmerSyncAdapter, MindmapDocumentSchema, PALETTE_IDS, relativeLuminance, richTextToPlainText,
+  illustrationFromEmoji, isSafeSvgContent, LayoutEngine, LocalImmerSyncAdapter, MindmapDocumentSchema, PALETTE_IDS, relativeLuminance, richTextToPlainText,
   safeParseMindmapDocument, searchIllustrations, serializeToSvg, setLocale, SKELETON_IDS, suggestIllustration, SUPPORTED_LOCALES,
   THEME_ILLUSTRATION_IDS, THEME_PRESETS, themeIllustrationSrc, validateDocumentInvariants,
 } from "../src/index.js";
@@ -32,7 +32,8 @@ describe("shared illustration library", () => {
     doc.sheets[0].rootTopic.children.reverse();
     const { nodes } = computeSheetLayout(doc);
     expect(expected.map((_, index) => nodes.get(`topic-${index}`)?.illustration)).toEqual(expected);
-    expect(suggestIllustration(createTopic("title", "Workspace steam notebook"))).toBe("sketchbook");
+    expect(suggestIllustration(createTopic("title", "Workspace steam framework"))).toBe("sketchbook");
+    expect(suggestIllustration(createTopic("title", "Workspace steam notebook"))).toBe("fluent-notebook");
     expect(suggestIllustration(createTopic("title", "TEAM: Q3"))).toBe("team");
     expect(JSON.stringify(doc)).not.toContain("illustrationId");
     expect(doc.assets).toEqual({});
@@ -41,6 +42,12 @@ describe("shared illustration library", () => {
   it.each([
     ["拍照计划", "camera"], ["学习计划", "book"], ["露营清单", "tent"], ["預算計畫", "coins"],
     ["Planning a trip", "plane"], ["Photography schedule", "camera"], ["計畫觀星", "saturn"], ["下周计划", "calendar"],
+    ["人工智能学习计划", "fluent-robot"], ["AI学习计划", "fluent-robot"], ["基因研究", "fluent-dna"],
+    ["数据安全", "fluent-shield"], ["篮球训练计划", "fluent-basketball"], ["足球比赛", "fluent-soccer-ball"],
+    ["Supply chain review", "fluent-delivery-truck"], ["サッカー", "fluent-soccer-ball"], ["농구", "fluent-basketball"],
+    ["🏃🏽 晨间计划", "fluent-person-running"], ["Mental health", "fluent-brain"], ["医学课程", "fluent-stethoscope"],
+    ["用户体验设计", "fluent-speech-balloon"], ["市场营销策略", "fluent-megaphone"], ["教師培訓", "fluent-school"],
+    ["👩🏽‍🔬 科学课", "fluent-scientist"], ["Climate change", "fluent-thermometer"], ["猫咪成长日记", "fluent-cat"],
   ])("prioritizes the subject over generic planning terms in %s", (title, expected) => {
     expect(suggestIllustration(createTopic("title", title))).toBe(expected);
     expect(searchIllustrations(title)[0]).toBe(expected);
@@ -48,10 +55,98 @@ describe("shared illustration library", () => {
 
   it("finds art by partial names and multilingual synonyms without duplicates or unrelated defaults", () => {
     expect(searchIllustrations("  ")).toEqual(THEME_ILLUSTRATION_IDS);
-    expect(searchIllustrations("ＰＨＯＴＯ")).toEqual(["camera"]);
-    expect(searchIllustrations("摄影")).toEqual(["camera"]);
+    const photos = searchIllustrations("ＰＨＯＴＯ");
+    expect(photos[0]).toBe("camera");
+    expect(photos).toContain("fluent-camera-with-flash");
+    expect(new Set(photos).size).toBe(photos.length);
+    expect(searchIllustrations("摄影")[0]).toBe("camera");
+    expect(searchIllustrations("AI")).toEqual(["fluent-robot"]);
+    expect(searchIllustrations("🧬")).toEqual(["fluent-dna"]);
+    expect(searchIllustrations("🤖", "food-drink")).toEqual([]);
+    expect(searchIllustrations("⚠️")).toEqual(["fluent-warning"]);
+    expect(searchIllustrations("FAQ")[0]).toBe("fluent-red-question-mark");
     expect(searchIllustrations("star")).toContain("constellation");
     expect(searchIllustrations("not-a-match")).toEqual([]);
+  });
+
+  it("indexes a single localized collection without duplicate variants or untrusted emoji IDs", () => {
+    const ids = getIllustrationCategories("zh").flatMap(group => searchIllustrations("", group.id));
+    expect(ids.length).toBeGreaterThan(1000);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(new Set(ids)).toEqual(new Set(THEME_ILLUSTRATION_IDS));
+    expect(getIllustrationLabel("fluent-robot", "zh")).toBe("机器人");
+    expect(getIllustrationLabel("fluent-dna", "en")).toBe("DNA");
+    expect(illustrationFromEmoji("🚀")).toBe("rocket");
+    expect(illustrationFromEmoji("🛡")).toBe(illustrationFromEmoji("🛡️"));
+    expect(illustrationFromEmoji("👨🏾‍⚕️")).toBe("fluent-health-worker");
+    expect(illustrationFromEmoji("🏃🏻‍♀️")).toBe("fluent-person-running");
+    expect(illustrationFromEmoji("👩‍🏫")).toBe("fluent-school");
+    expect(illustrationFromEmoji("🧑‍🎓")).toBe("fluent-graduation-cap");
+    expect(illustrationFromEmoji("😺")).toBe("fluent-cat-face");
+    expect(illustrationFromEmoji("🐱")).toBe("fluent-cat-face");
+    for (const input of ["🤖🤖", "fluent-robot", "__proto__", "toString", "https://example.com", "<svg>", 32]) {
+      expect(illustrationFromEmoji(input)).toBeUndefined();
+    }
+  });
+
+  it("resolves ambiguous titles using a semantic cue, subtitle, labels or agreement among children", () => {
+    expect(suggestIllustration(createTopic("root", "核心机制", { illustrationHint: "fluent-dna" }))).toBe("fluent-dna");
+    expect(suggestIllustration(createTopic("root", "人工智能与医疗", { illustrationHint: "fluent-stethoscope" }))).toBe("fluent-stethoscope");
+    expect(suggestIllustration(createTopic("root", "篮球训练计划", { illustrationHint: "coffee" }))).toBe("fluent-basketball");
+    expect(suggestIllustration(createTopic("root", "早餐", { illustrationHint: "fluent-waffle" }))).toBe("fluent-waffle");
+    expect(suggestIllustration(createTopic("root", "下周计划", { subtitle: "神经科学" }))).toBe("fluent-brain");
+    expect(suggestIllustration(createTopic("root", "学习计划", { labels: ["化学"] }))).toBe("fluent-test-tube");
+    const root = createTopic("root", "核心机制", { children: [createTopic("first", "基因"), createTopic("second", "遗传")] });
+    const adapter = new LocalImmerSyncAdapter(createDocument([createSheet("sheet", "Test", root)], JOURNAL_THEME));
+    const engine = new LayoutEngine();
+    expect(engine.compute(adapter.getDocument()).nodes.get("root")?.illustration).toBe("fluent-dna");
+    adapter.applyCommand({ type: "topic/setTitle", sheetId: "sheet", topicId: "second", title: createRichText("足球") });
+    const changed = engine.compute(adapter.getDocument(), "sheet", { dirtyTopicIds: new Set(["second"]) });
+    expect(changed.nodes).toEqual(computeSheetLayout(adapter.getDocument()).nodes);
+    expect(changed.nodes.get("root")?.illustration).toBe("sketchbook");
+  });
+
+  it("keeps generation hints separate from user choices, including during rename, undo and persistence", () => {
+    const root = createTopic("root", "核心机制", { illustrationHint: "fluent-dna", illustrationId: "fluent-brain" });
+    const doc = createDocument([createSheet("first", "Test", root)], JOURNAL_THEME);
+    expect(MindmapDocumentSchema.parse(doc)).toEqual(doc);
+    expect(safeParseMindmapDocument(doc)).toEqual({ success: true, data: doc });
+    expect(importLoomindBackup(JSON.stringify(doc))).toEqual(doc);
+    expect(importFromXMind(exportToXMind(doc)).sheets[0].rootTopic).toMatchObject(root);
+    for (const adapter of [new LocalImmerSyncAdapter(doc), new LoroSyncAdapter(doc)]) {
+      const target = { sheetId: "first", topicId: "root" };
+      const art = () => computeSheetLayout(adapter.getDocument()).nodes.get("root")?.illustration;
+      expect(art()).toBe("fluent-brain");
+      adapter.applyCommand({ type: "topic/setIllustration", ...target, illustrationId: "none" });
+      expect(art()).toBeUndefined();
+      adapter.applyCommand({ type: "topic/setIllustration", ...target });
+      expect(art()).toBe("fluent-dna");
+      adapter.applyCommand({ type: "topic/setTitle", ...target, title: createRichText("篮球") });
+      expect(adapter.getDocument().sheets[0].rootTopic.illustrationHint).toBeUndefined();
+      expect(art()).toBe("fluent-basketball");
+      adapter.undo();
+      expect(art()).toBe("fluent-dna");
+      if (adapter instanceof LoroSyncAdapter) {
+        expect(LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot()).getDocument()).toEqual(adapter.getDocument());
+      }
+    }
+    for (const invalid of ["none", "fluent-unknown", "<svg />", "🧬"]) {
+      const input = { ...doc, sheets: [{ ...doc.sheets[0], rootTopic: { ...root, illustrationHint: invalid } }] };
+      expect(safeParseMindmapDocument(input).success).toBe(false);
+      expect(MindmapDocumentSchema.safeParse(input).success).toBe(false);
+    }
+  });
+
+  it("embeds static local vectors with one attribution and no remote image dependency", () => {
+    const root = createTopic("root", "AI", { children: [createTopic("child", "基因"), createTopic("child2", "遗传")] });
+    const doc = createDocument([createSheet("first", "Test", root)], JOURNAL_THEME);
+    const svg = serializeToSvg(doc);
+    expect(svg.match(/<metadata>/g)).toHaveLength(1);
+    expect(svg).toContain("Fluent Emoji Flat");
+    expect(svg.match(/<defs><g id="theme-art-/g)).toHaveLength(2);
+    expect(svg.match(/<use href="#theme-art-/g)).toHaveLength(3);
+    expect(svg).not.toContain("<image");
+    expect(doc.assets).toEqual({});
   });
 
   it("generates localized examples using automatic art, not template-specific overrides", () => {
@@ -139,7 +234,9 @@ describe("shared illustration library", () => {
     root.illustrationId = "coffee";
     for (const id of THEME_ILLUSTRATION_IDS) {
       expect(decodeURIComponent(themeIllustrationSrc(id, true))).toContain('height="100"');
-      expect(decodeURIComponent(themeIllustrationSrc(id, false))).toContain('height="50"');
+      const source = decodeURIComponent(themeIllustrationSrc(id, false));
+      expect(source).toContain('height="50"');
+      expect(isSafeSvgContent(source.slice(source.indexOf("<svg"))), id).toBe(true);
     }
     for (const paletteId of ["alpine-mist", "deep-space"] as const) {
       const theme = { ...doc.theme, paletteId };

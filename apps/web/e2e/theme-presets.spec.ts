@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { createDocument, createSheet } from "@mindmap/core/model";
+import { createDocument, createSheet, createTopic, DEFAULT_THEME_CONFIG, THEME_ILLUSTRATION_IDS } from "@mindmap/core/model";
 import { openFileDialog, useLocalFixtures } from "./fixtures.js";
 
 async function openStudio(page: Page) {
@@ -62,7 +62,8 @@ test("one illustrated preset supports mixed artwork, non-destructive preview and
   await expect(presets.getByRole("button", { name: /Illustrated Journal/ })).toHaveCount(1);
   await dialog.getByRole("tab", { name: "Artwork" }).click();
   const artwork = dialog.getByRole("group", { name: "Artwork", exact: true });
-  await expect(artwork.getByRole("button")).toHaveCount(36);
+  await expect(artwork.locator(".lm-art-search span")).toHaveText(String(THEME_ILLUSTRATION_IDS.length));
+  await expect(artwork.locator("button[aria-pressed]")).toHaveCount(48);
   await expect.poll(() => artwork.locator("img").evaluateAll(images => images.every(image =>
     image instanceof HTMLImageElement && image.naturalWidth > 0,
   ))).toBe(true);
@@ -74,11 +75,12 @@ test("one illustrated preset supports mixed artwork, non-destructive preview and
   await search.fill("no-such-artwork");
   await expect(artwork.getByRole("status")).toHaveText("No matching results");
   await search.fill("早餐");
-  await expect(artwork.getByRole("button")).toHaveCount(1);
+  await expect(artwork.getByRole("button").first()).toHaveText("Coffee");
+  await expect(artwork.getByRole("button", { name: "Waffle", exact: true })).toHaveCount(1);
   const coffee = artwork.getByRole("button", { name: "Coffee", exact: true });
   await coffee.click();
   await search.clear();
-  await expect(artwork.getByRole("button")).toHaveCount(36);
+  await expect(artwork.locator("button[aria-pressed]")).toHaveCount(48);
   await expect(coffee).toHaveAttribute("aria-pressed", "true");
   const apply = dialog.getByRole("button", { name: "Apply theme" });
   await dialog.getByRole("button", { name: "Original" }).click();
@@ -123,6 +125,76 @@ test("one illustrated preset supports mixed artwork, non-destructive preview and
   await apply.click();
   await expect(page.locator('[data-theme-illustration="checklist"]')).toHaveCount(1);
   await expect.poll(async () => (await sandboxDraft(page))?.sheets[0].rootTopic.children[0].illustrationId).toBeUndefined();
+});
+
+test("matches streamed journal hints and topic titles in a single generation request", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await useLocalFixtures(page, true);
+  const title = "What makes us unique";
+  const prompt = "Create an illustrated journal about how we inherit traits";
+  let requests = 0;
+  await page.route("**/api/ai/stream", route => {
+    requests++;
+    expect(route.request().postDataJSON()).toMatchObject({ intent: "generate_map", prompt });
+    const root = { title, illustrationHint: "🧬" };
+    const children = [
+      { title: "Who studies it", illustrationHint: "👩🏽‍🔬", children: [{ title: "Lab protocols", illustrationHint: "🧪" }] },
+      { title: "Data security" },
+      { title: "Cognition", illustrationHint: "☕" },
+    ];
+    const events = [
+      ["map_patch", { partial: { title, root } }],
+      ["map_patch", { partial: { title, recommendedSkeleton: "illustrated-journal", root: { ...root, children } } }],
+      ["done", { summary: "Journal fixture complete", appliedCount: 5 }],
+    ];
+    return route.fulfill({ contentType: "text/event-stream", body: events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
+  });
+  await page.goto("/app");
+  await page.locator("#lm-home-prompt").fill(prompt);
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByText("Journal fixture complete", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("treeitem", { name: `${title}, level 1, 3 subtopics`, exact: true })).toBeVisible();
+  await expect(page.locator("[data-theme-illustration]")).toHaveCount(4);
+  for (const id of ["fluent-dna", "fluent-scientist", "fluent-shield", "fluent-brain"]) {
+    await expect(page.locator(`[data-theme-illustration="${id}"]`)).toBeVisible();
+  }
+  expect(requests).toBe(1);
+});
+
+test("browses the local vector collection by category, searches in another language and restores the generated choice", async ({ page }) => {
+  const root = createTopic("root", "世代相传", { illustrationHint: "fluent-dna", children: [createTopic("child", "人工智能学习计划")] });
+  const doc = createDocument([createSheet("sheet", "Science", root)], { ...DEFAULT_THEME_CONFIG, skeletonId: "illustrated-journal" });
+  await page.addInitScript(draft => {
+    if (!localStorage.getItem("loomind:sandbox-draft:v1")) localStorage.setItem("loomind:sandbox-draft:v1", JSON.stringify(draft));
+  }, doc);
+  await useLocalFixtures(page);
+  await page.goto("/sandbox");
+  await expect(page.locator('[data-theme-illustration="fluent-dna"]')).toBeVisible();
+  await expect(page.locator('[data-theme-illustration="fluent-robot"]')).toBeVisible();
+  const dialog = await openStudio(page);
+  const art = dialog.getByRole("group", { name: "Artwork", exact: true });
+  await dialog.getByRole("tab", { name: "Artwork" }).click();
+  const category = art.getByRole("combobox", { name: "Artwork category" });
+  await category.selectOption("animals-nature");
+  await expect(art.locator("img")).toHaveCount(48);
+  await art.getByRole("button", { name: /Show more/ }).click();
+  await expect(art.locator("img")).toHaveCount(96);
+  await art.getByRole("searchbox").fill("熊猫");
+  await art.getByRole("button", { name: "Panda", exact: true }).click();
+  await dialog.getByRole("button", { name: "Apply theme" }).click();
+  await expect.poll(async () => (await sandboxDraft(page)).sheets[0].rootTopic.illustrationId).toBe("fluent-panda");
+  await page.reload();
+  await expect(page.locator('[data-theme-illustration="fluent-panda"]')).toBeVisible();
+  await openStudio(page);
+  await dialog.getByRole("tab", { name: "Artwork" }).click();
+  await expect(art.getByRole("button", { name: "Panda", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await art.getByRole("searchbox").fill("🧬");
+  await expect(art.getByRole("button")).toHaveCount(1);
+  await expect(art.getByRole("button")).toHaveText("DNA");
+  await dialog.getByRole("button", { name: "Auto · DNA" }).click();
+  await dialog.getByRole("button", { name: "Apply theme" }).click();
+  await expect(page.locator('[data-theme-illustration="fluent-dna"]')).toBeVisible();
+  await expect.poll(async () => (await sandboxDraft(page)).sheets[0].rootTopic.illustrationId).toBeUndefined();
 });
 
 test.describe("journal template on desktop", () => {

@@ -149,7 +149,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "그림", artTopic: "그림을 넣을 주제", autoArt: "자동", noArt: "그림 없음", enableArt: "현재 색상으로 그림 일기 사용",
       occupied: "이 주제에 있는 이미지나 스티커가 먼저 표시됩니다.", previousTopic: "이전 주제", nextTopic: "다음 주제",
-      searchArt: "그림 또는 키워드 검색",
+      searchArt: "그림 검색", artCategory: "그림 분류", moreArt: "더 보기",
       title: "테마 스튜디오", browse: "라이브러리", customize: "직접 꾸미기", original: "원본", preview: "미리 보기", apply: "테마 적용", reset: "초기화",
       all: "전체", light: "밝게", dark: "어둡게", saved: "저장됨", save: "이 기기에 저장", remove: "저장 목록에서 삭제",
       empty: "별표를 눌러 테마나 직접 만든 조합을 이 기기에 저장하세요.", storageError: "기기 저장 공간과 테마 저장 한도(24개)를 확인하세요.",

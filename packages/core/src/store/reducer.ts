@@ -7,6 +7,7 @@ import {
   DEFAULT_FLOATING_POSITION,
   normalizeHexColor,
   quantizeCoord,
+  richTextToPlainText,
   type InlineAsset,
   type MindmapDocument,
   type MindmapSheet,
@@ -1142,7 +1143,11 @@ function tryApplyFastCommand(
       const found = findTopicPathFast(sheet, cmd.topicId);
       if (!found) return emptyReduce(doc);
       if (found.loc.topic.title === cmd.title) return emptyReduce(doc);
-      return finishSingleTopicEdit(found, { ...found.loc.topic, title: cmd.title }, ["title"], cmd.topicId);
+      const nextTopic = { ...found.loc.topic, title: cmd.title };
+      if (nextTopic.illustrationHint && richTextToPlainText(found.loc.topic.title) !== richTextToPlainText(cmd.title)) {
+        delete nextTopic.illustrationHint;
+      }
+      return finishSingleTopicEdit(found, nextTopic, ["title", "illustrationHint"], cmd.topicId);
     }
     case "topic/setSubtitle": {
       const found = findTopicPathFast(sheet, cmd.topicId);
@@ -1433,6 +1438,14 @@ function tryApplyFastCommand(
         ? { ...found.loc.topic, illustrationId: cmd.illustrationId }
         : omitField(found.loc.topic, "illustrationId");
       return finishSingleTopicEdit(found, nextTopic, ["illustrationId"], cmd.topicId);
+    }
+    case "topic/setIllustrationHint": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic = cmd.illustrationHint
+        ? { ...found.loc.topic, illustrationHint: cmd.illustrationHint }
+        : omitField(found.loc.topic, "illustrationHint");
+      return finishSingleTopicEdit(found, nextTopic, ["illustrationHint"], cmd.topicId);
     }
     case "topic/setLabels": {
       const found = findTopicPathFast(sheet, cmd.topicId);
@@ -2450,6 +2463,9 @@ function applyMindmapCommandInternal(
       case "topic/setTitle": {
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
+          if (loc.topic.illustrationHint && richTextToPlainText(loc.topic.title) !== richTextToPlainText(cmd.title)) {
+            delete loc.topic.illustrationHint;
+          }
           loc.topic.title = cmd.title;
           dirtyTopicIds.add(cmd.topicId);
         }
@@ -2572,6 +2588,15 @@ function applyMindmapCommandInternal(
         if (loc) {
           if (cmd.illustrationId) loc.topic.illustrationId = cmd.illustrationId;
           else delete loc.topic.illustrationId;
+          dirtyTopicIds.add(cmd.topicId);
+        }
+        break;
+      }
+      case "topic/setIllustrationHint": {
+        const loc = findTopicLocation(sheet, cmd.topicId);
+        if (loc) {
+          if (cmd.illustrationHint) loc.topic.illustrationHint = cmd.illustrationHint;
+          else delete loc.topic.illustrationHint;
           dirtyTopicIds.add(cmd.topicId);
         }
         break;

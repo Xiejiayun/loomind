@@ -1,4 +1,7 @@
-import type { MindmapThemeConfig, MindmapTopic, ThemeIllustrationId, TopicThemeRole } from "../model/document.js";
+import { blocks, blockSize } from "../generated/illustrations/art.js";
+import { fluentIds } from "../generated/illustrations/ids.js";
+import type { FluentIllustrationId, JournalIllustrationId, MindmapThemeConfig, MindmapTopic, ThemeIllustrationId, TopicThemeRole } from "../model/document.js";
+import { decodeIllustrationBlock, isFluentIllustration } from "./illustration-data.js";
 import { suggestIllustration } from "./illustration-library.js";
 import type { SkeletonSpec } from "./tokens.js";
 
@@ -25,7 +28,7 @@ const meadow = '<ellipse cx="32" cy="43" rx="27" ry="4" fill="#85AC75" opacity="
 const pine = '<path fill="#165044" d="M0 0l-6 13h3l-6 11h6l-8 12H11L3 24h6L3 13h3Z"/><path fill="#327761" d="M0 0l-6 13h3l-6 11h6l-8 12H0Z"/>';
 const stars = '<path fill="#FBC275" d="M10 5q.5 6 5 7-4.5 1-5 7-.5-6-5-7 4.5-1 5-7 M54 26q.5 5 4 6-3.5 1-4 6-.5-5-4-6 3.5-1 4-6"/><circle cx="51" cy="7" r="1.7" fill="#9EABFF"/><circle cx="12" cy="37" r="1.5" fill="#72DCD9"/>';
 
-const art: Record<ThemeIllustrationId, string> = {
+const art: Record<JournalIllustrationId, string> = {
   target: `${shadow}${sparkles}<path stroke="#763F32" stroke-width="4" stroke-linecap="round" d="m21 33-4 10m19-10 5 10"/>
     <circle cx="28" cy="24" r="19" fill="#CC482C"/><circle cx="30" cy="23" r="18" fill="#FF8057"/>
     <circle cx="30" cy="23" r="12" fill="#FFFAE6"/><circle cx="30" cy="23" r="6" fill="#E94E32"/>
@@ -267,12 +270,32 @@ const art: Record<ThemeIllustrationId, string> = {
     <rect x="17" y="26" width="30" height="6" rx="2.5" fill="#FC9A54"/><path stroke="#FFD18B" stroke-width="2" stroke-linecap="round" d="M21 28h13"/>`,
 };
 
-export function getThemeIllustration(id: ThemeIllustrationId, central = largeArtwork.has(id)) {
+const decodedBlocks = new Map<number, string[]>();
+
+function fluentArtwork(id: FluentIllustrationId): string {
+  const index = fluentIds.indexOf(id);
+  if (index < 0) throw new RangeError(`Unknown illustration: ${id}`);
+  const block = Math.floor(index / blockSize);
+  let drawings = decodedBlocks.get(block);
+  if (!drawings) {
+    drawings = decodeIllustrationBlock(blocks[block]);
+    decodedBlocks.set(block, drawings);
+  }
+  return `${shadow}${sparkles}<g transform="translate(10 2) scale(1.375)">${drawings[index % blockSize]}</g>`;
+}
+
+export function getThemeIllustrationSize(id: ThemeIllustrationId, central = largeArtwork.has(id)) {
   const large = largeArtwork.has(id);
   const height = central ? 100 : 50;
   const scale = height / (large ? 100 : 50);
   const width = (large ? 144 : 64) * scale;
-  const body = scale === 1 ? art[id] : `<g transform="scale(${scale})">${art[id]}</g>`;
+  return { width, height, scale };
+}
+
+export function getThemeIllustration(id: ThemeIllustrationId, central = largeArtwork.has(id)) {
+  const { width, height, scale } = getThemeIllustrationSize(id, central);
+  const drawing = isFluentIllustration(id) ? fluentArtwork(id) : art[id];
+  const body = scale === 1 ? drawing : `<g transform="scale(${scale})">${drawing}</g>`;
   return { width, height, body };
 }
 

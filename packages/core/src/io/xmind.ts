@@ -37,6 +37,7 @@ import {
 import { MAX_DOCUMENT_TOPICS, MAX_SHEETS_PER_DOCUMENT, MAX_TOPIC_DEPTH, validateDocumentInvariants } from "../model/invariants.js";
 import {
   IllustrationChoiceSchema,
+  IllustrationHintSchema,
   MindmapBoundarySchema,
   MindmapRelationshipSchema,
   MindmapStructureSchema,
@@ -219,6 +220,7 @@ function topicToXMind(
   if (topic.customWidth !== undefined) extContent.customWidth = topic.customWidth;
   if (topic.stickerId) extContent.stickerId = topic.stickerId;
   if (topic.illustrationId) extContent.illustrationId = topic.illustrationId;
+  if (topic.illustrationHint) extContent.illustrationHint = topic.illustrationHint;
   if (topic.href) extContent.href = topic.href;
   if (topic.provenance) extContent.provenance = topic.provenance;
   if (topic.properties?.length) extContent.properties = topic.properties;
@@ -425,6 +427,7 @@ function xmindToTopic(
       ? ext.stickerId.trim().slice(0, 64)
       : undefined;
   const illustration = ext?.illustrationId !== undefined ? IllustrationChoiceSchema.safeParse(ext.illustrationId) : undefined;
+  const hint = ext?.illustrationHint !== undefined ? IllustrationHintSchema.safeParse(ext.illustrationHint) : undefined;
   const title = readTitle(typeof raw.title === "string" ? raw.title : "", raw.attributedTitle, ext?.richTitle);
   const topic = createTopic(topicId, title, {
     children,
@@ -436,6 +439,7 @@ function xmindToTopic(
     ...(customWidth !== undefined ? { customWidth } : {}),
     ...(stickerId ? { stickerId } : {}),
     ...(illustration?.success ? { illustrationId: illustration.data } : {}),
+    ...(hint?.success ? { illustrationHint: hint.data } : {}),
     ...(typeof latex === "string" ? { equation: { latex } } : {}),
     ...(raw.image && !(raw.image.isMathJaxImage && typeof latex === "string") ? { image: images.read(raw.image, ext?.image) } : {}),
     ...(raw.notes?.plain?.content ? { note: { format: "markdown", text: raw.notes.plain.content } } : {}),

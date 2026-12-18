@@ -1,3 +1,4 @@
+import { artworkNotices } from "../generated/illustrations/art.js";
 import { LayoutEngine } from "../layout/engine.js";
 import { EDGE_LABEL_LINE_HEIGHT, measureEdgeLabel } from "../layout/edge-label.js";
 import { HeadlessTextMeasurer, type TextMeasurer } from "../layout/measurer.js";
@@ -18,6 +19,7 @@ import { collectAllTopics } from "../model/invariants.js";
 import { isSafeExternalAssetUrl, sanitizeSafeHref } from "../model/svg-safety.js";
 import { getThemePalette } from "../theme/palettes.js";
 import { getThemePaper } from "../theme/paper.js";
+import { isFluentIllustration } from "../theme/illustration-data.js";
 import { getThemeIllustration } from "../theme/illustrations.js";
 import { hex8ToCss } from "../theme/tokens.js";
 
@@ -258,6 +260,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
   const topicMap = collectAllTopics(sheet);
   const imageRefs = new Map<string, string>();
   const illustrationRefs = new Map<string, string>();
+  let hasArtworkNotices = false;
 
   const { x: vx, y: vy, width: vw, height: vh } = getSvgViewBox(layout.bounds, opts?.padding);
   const minStroke = opts?.thumbnailSize ? 0.8 * Math.max(vw / Math.max(1, opts.thumbnailSize.width), vh / Math.max(1, opts.thumbnailSize.height)) : 0;
@@ -603,6 +606,10 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       const key = `${node.illustration}:${illustration.height}`;
       let ref = illustrationRefs.get(key);
       if (!ref) {
+        if (!hasArtworkNotices && isFluentIllustration(node.illustration)) {
+          lines.push(`<metadata>${escapeXml(artworkNotices)}</metadata>`);
+          hasArtworkNotices = true;
+        }
         ref = `theme-art-${illustrationRefs.size}`;
         illustrationRefs.set(key, ref);
         lines.push(`<defs><g id="${ref}">${illustration.body}</g></defs>`);

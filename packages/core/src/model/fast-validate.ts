@@ -62,7 +62,7 @@ const SHAPES = new Set([
 
 const SKELETONS = new Set<string>(SKELETON_IDS);
 const PALETTES = new Set<string>(PALETTE_IDS);
-const ILLUSTRATIONS = new Set<string>([...THEME_ILLUSTRATION_IDS, "none"]);
+const ILLUSTRATIONS = new Set<string>(THEME_ILLUSTRATION_IDS);
 
 const MARK_TYPES = new Set(["bold", "italic", "strike", "code", "textStyle", "highlight", "link"]);
 const STROKE_DASHES = new Set(["solid", "dashed", "dotted"]);
@@ -759,9 +759,12 @@ function parseTopic(v: unknown): Result<MindmapTopic> {
     matched += 1;
     if (v.stickerId !== undefined && typeof v.stickerId !== "string") return INVALID;
   }
-  if (Object.hasOwn(v, "illustrationId")) {
+  for (const field of ["illustrationId", "illustrationHint"] as const) {
+    if (!Object.hasOwn(v, field)) continue;
     matched += 1;
-    if (v.illustrationId !== undefined && (typeof v.illustrationId !== "string" || !ILLUSTRATIONS.has(v.illustrationId))) return INVALID;
+    const value = v[field];
+    if (value === undefined || (field === "illustrationId" && value === "none")) continue;
+    if (typeof value !== "string" || !ILLUSTRATIONS.has(value)) return INVALID;
   }
   if (Object.hasOwn(v, "labels")) {
     matched += 1;
@@ -948,6 +951,7 @@ function parseTopic(v: unknown): Result<MindmapTopic> {
     if (v.markers !== undefined) out.markers = v.markers as string[];
     if (v.stickerId !== undefined) out.stickerId = v.stickerId as string;
     if (v.illustrationId !== undefined) out.illustrationId = v.illustrationId as MindmapTopic["illustrationId"];
+    if (v.illustrationHint !== undefined) out.illustrationHint = v.illustrationHint as MindmapTopic["illustrationHint"];
     if (v.labels !== undefined) out.labels = v.labels as string[];
     if (taskOut !== undefined) out.task = taskOut;
     if (propertiesOut !== undefined) out.properties = propertiesOut;

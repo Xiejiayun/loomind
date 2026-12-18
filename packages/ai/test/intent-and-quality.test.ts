@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  computeSheetLayout,
   createDocument,
   createSheet,
   createTopic,
@@ -210,6 +211,66 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     const style = { paletteId: "apricot-paper", skeletonId: "illustrated-journal" } as const;
     applyAiCommandsDetailed(adapter, adapter.getDocument().activeSheetId, [{ kind: "setStyle", ...style }], "journal");
     expect(adapter.getDocument().theme).toMatchObject(style);
+  });
+
+  it("matches semantic hints in the existing generation stream, with local fallbacks and one-step undo", async () => {
+    const doc = createDocument([createSheet("s1", "Draft", createTopic("root", "Draft"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const partial = {
+      title: "世代相传",
+      recommendedSkeleton: "illustrated-journal" as const,
+      root: {
+        title: "世代相传", illustrationHint: "🧬",
+        children: [
+          { title: "守住底线", illustrationHint: "🛡️", children: [{ title: "不泄露具体身份", illustrationHint: "👀" }] },
+          { title: "基因研究", illustrationHint: "<svg/>" },
+          { title: "学习计划", subtitle: "化学", illustrationHint: "🤖🧠" },
+          { title: "篮球比赛", illustrationHint: "💡" },
+        ],
+      },
+    };
+    const sanitized = sanitizeAiMindmapPartial(partial);
+    expect(sanitized.root?.illustrationHint).toBe("🧬");
+    expect(sanitized.root?.children?.[0]?.children?.[0]).not.toHaveProperty("illustrationHint");
+    expect(sanitized.root?.children?.[1]).not.toHaveProperty("illustrationHint");
+    expect(sanitized.root?.children?.[2]).not.toHaveProperty("illustrationHint");
+    const stream = vi.fn(async function* () {
+      yield { event: "map_patch" as const, data: { partial: { root: { title: "世代", illustrationHint: "🧬" } } } };
+      yield { event: "map_patch" as const, data: { partial } };
+      yield { event: "done" as const, data: { summary: "Done", appliedCount: 6 } };
+    });
+    await streamGenerateMindmap({
+      adapter, sheetId: "s1", prompt: "世代相传，插画手账", transport: { stream }, tier: "pro", locale: "zh",
+    });
+    expect(stream).toHaveBeenCalledTimes(1);
+    const result = adapter.getDocument();
+    const root = result.sheets[0].rootTopic;
+    expect(result.theme.skeletonId).toBe("illustrated-journal");
+    expect(richTextToPlainText(root.title)).toBe("世代相传");
+    expect(root.illustrationHint).toBe("fluent-dna");
+    expect(root.children[0].illustrationHint).toBe("fluent-shield");
+    expect(root.children[0].children[0].illustrationHint).toBeUndefined();
+    expect(result.assets).toEqual({});
+    expect(JSON.stringify(root)).not.toMatch(/illustrationId|<svg|🧬|🛡/);
+    const layout = computeSheetLayout(result);
+    expect([root, ...root.children].map(topic => layout.nodes.get(topic.id)?.illustration)).toEqual([
+      "fluent-dna", "fluent-shield", "fluent-dna", "fluent-test-tube", "fluent-basketball",
+    ]);
+    adapter.undo();
+    expect(adapter.getDocument()).toEqual(doc);
+  });
+
+  it("never overwrites hidden or pinned art and prunes only the automatic hint on a final correction", () => {
+    const root = createTopic("root", "核心机制", { illustrationId: "none" });
+    const adapter = new LocalImmerSyncAdapter(createDocument([createSheet("s1", "Draft", root)]));
+    const patch = { title: "核心机制", illustrationHint: "🤖" };
+    reconcileStreamingTree(adapter, "s1", "root", patch, "art");
+    expect(reconcileStreamingTree(adapter, "s1", "root", patch, "art").updatedNodes).toBe(0);
+    expect(adapter.getDocument().sheets[0].rootTopic).toMatchObject({ illustrationId: "none", illustrationHint: "fluent-robot" });
+    adapter.applyCommand({ type: "topic/setIllustration", sheetId: "s1", topicId: "root", illustrationId: "fluent-panda" });
+    reconcileStreamingTree(adapter, "s1", "root", { title: "核心机制" }, "art", { pruneRemoved: true });
+    expect(adapter.getDocument().sheets[0].rootTopic.illustrationId).toBe("fluent-panda");
+    expect(adapter.getDocument().sheets[0].rootTopic.illustrationHint).toBeUndefined();
   });
 
   it("restyles only the selected sheet when multiple sheets inherit the document theme", () => {

@@ -18,7 +18,7 @@ export * from "./theme/palettes.js";
 export * from "./theme/presets.js";
 export { getThemePaper } from "./theme/paper.js";
 export { themeIllustrationSrc } from "./theme/illustrations.js";
-export { getIllustrationLabel, searchIllustrations, suggestIllustration } from "./theme/illustration-library.js";
+export { getIllustrationCategories, getIllustrationLabel, illustrationFromEmoji, searchIllustrations, suggestIllustration } from "./theme/illustration-library.js";
 export * from "./theme/templates.js";
 
 export * from "./layout/types.js";

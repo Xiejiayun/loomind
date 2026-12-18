@@ -1,6 +1,7 @@
 # Build outputs & dependencies
 dist/
 node_modules/
+packages/core/src/generated/illustrations/
 build/
 tmp/
 

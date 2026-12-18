@@ -4,6 +4,7 @@ import {
   createTopic,
   findTopicLocation,
   generateId,
+  illustrationFromEmoji,
   isSafeExternalAssetUrl,
   richTextToPlainText,
   type InlineAsset,
@@ -282,6 +283,7 @@ export function reconcileStreamingTree(
 
     const existingTopic: MindmapTopic | undefined = existingTopics.get(nodeId);
     const titleStr = node.title?.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS);
+    const renamed = existingTopic && titleStr && richTextToPlainText(existingTopic.title) !== titleStr;
     let topicExists = Boolean(existingTopic);
 
     if (!existingTopic && parentId) {
@@ -295,7 +297,7 @@ export function reconcileStreamingTree(
       });
       addedNodes += 1;
       topicExists = true;
-    } else if (existingTopic && titleStr && richTextToPlainText(existingTopic.title) !== titleStr) {
+    } else if (renamed && titleStr) {
       commands.push({
         type: "topic/setTitle",
         sheetId,
@@ -319,6 +321,15 @@ export function reconcileStreamingTree(
       const topic = existingTopic;
 
       const pruneRemoved = Boolean(options?.pruneRemoved);
+
+      if (depth <= 1) {
+        const illustrationHint = illustrationFromEmoji(node.illustrationHint);
+        const previous = renamed ? undefined : topic?.illustrationHint;
+        if ((illustrationHint || pruneRemoved) && previous !== illustrationHint) {
+          commands.push({ type: "topic/setIllustrationHint", sheetId, topicId: nodeId, illustrationHint });
+          if (topic) updatedNodes += 1;
+        }
+      }
 
       if (node.subtitle) {
         const cleanSub = node.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS);

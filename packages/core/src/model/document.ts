@@ -1,3 +1,4 @@
+import { fluentIds } from "../generated/illustrations/ids.js";
 import type { PitchDeckV2, PitchMeeting } from "../pitch/schema.js";
 
 export type MindmapStructure =
@@ -34,14 +35,19 @@ export const PALETTE_IDS = [
 ] as const;
 export type PaletteId = (typeof PALETTE_IDS)[number];
 
-export const THEME_ILLUSTRATION_IDS = [
+export const JOURNAL_ILLUSTRATION_IDS = [
   "sketchbook", "calendar", "coffee", "plane", "satchel", "camera", "sprout",
   "target", "bulb", "checklist", "chart", "coins", "team", "laptop", "book", "palette", "music",
   "heart", "clock", "tools", "search", "medal",
   "summit", "compass", "tent", "canoe", "meadow", "binoculars", "cabin",
   "saturn", "rocket", "moon", "satellite", "comet", "telescope", "constellation",
 ] as const;
-export type ThemeIllustrationId = (typeof THEME_ILLUSTRATION_IDS)[number];
+export type JournalIllustrationId = (typeof JOURNAL_ILLUSTRATION_IDS)[number];
+export type FluentIllustrationId = (typeof fluentIds)[number];
+export type ThemeIllustrationId = JournalIllustrationId | FluentIllustrationId;
+export const THEME_ILLUSTRATION_IDS: readonly [ThemeIllustrationId, ...ThemeIllustrationId[]] = [
+  ...JOURNAL_ILLUSTRATION_IDS, ...fluentIds,
+];
 
 export interface RichTextMark {
   type: "bold" | "italic" | "strike" | "code" | "textStyle" | "highlight" | "link";
@@ -193,6 +199,7 @@ export interface MindmapTopic {
   markers?: string[]; // e.g. ["priority:1", "progress:half", "flag:red"]
   stickerId?: string; // e.g. "rocket", "lightbulb"
   illustrationId?: ThemeIllustrationId | "none";
+  illustrationHint?: ThemeIllustrationId;
   labels?: string[]; // max 6, each <= 24 chars
   task?: MindmapTask;
   properties?: TopicProperty[]; // max 8 structured key-value items

@@ -1,5 +1,5 @@
 import { richTextToPlainText, type MindmapTopic } from "../model/document.js";
-import { getThemeIllustration, type ThemeIllustrationId } from "../theme/illustrations.js";
+import { getThemeIllustrationSize, type ThemeIllustrationId } from "../theme/illustrations.js";
 import type { DepthStyleToken } from "../theme/tokens.js";
 import type { TextMeasurer } from "./measurer.js";
 import type { LayoutNode, NodeMeasurement } from "./types.js";
@@ -195,7 +195,7 @@ export function measureTopicBox(
     bodyWidth = Math.max(bodyWidth, fitted.width);
     bodyHeight += fitted.height + 8;
   } else if (options?.illustration) {
-    const illustration = getThemeIllustration(options.illustration, options.central);
+    const illustration = getThemeIllustrationSize(options.illustration, options.central);
     bodyWidth = Math.max(bodyWidth, illustration.width);
     bodyHeight += illustration.height + 8;
   }

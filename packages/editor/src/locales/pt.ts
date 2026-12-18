@@ -128,7 +128,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "Desenhos", artTopic: "Tópico para ilustrar", autoArt: "Auto", noArt: "Nenhum", enableArt: "Usar o diário ilustrado com estas cores",
       occupied: "A imagem ou o adesivo deste tópico tem prioridade.", previousTopic: "Tópico anterior", nextTopic: "Tópico seguinte",
-      searchArt: "Pesquisar desenhos ou palavras-chave",
+      searchArt: "Buscar desenhos", artCategory: "Categoria de desenhos", moreArt: "Mostrar mais",
       title: "Estúdio de temas", browse: "Biblioteca", customize: "Personalizar", original: "Original", preview: "Prévia", apply: "Aplicar tema", reset: "Redefinir",
       all: "Todos", light: "Claros", dark: "Escuros", saved: "Salvos", save: "Salvar neste dispositivo", remove: "Remover dos salvos",
       empty: "Marque um tema ou sua combinação com a estrela para salvar neste dispositivo.", storageError: "Verifique o armazenamento local e o limite de 24 temas.",
