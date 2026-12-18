@@ -91,6 +91,7 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Pitch Mode**: Automatically compiles your mind map into polished presentation slides with speaker notes and exports directly to **`.pptx`**.
 - **Living map**: Choose **Present from map** to open a branch, explore its linked topics and jump to a slide. Click the branch breadcrumb or press `M` during playback to revisit the map; `Esc` returns to the same slide. Hidden slides and unrelated topics stay out of this view.
 - **Deep dive**: Click a metric, claim, chart or footnote in Present (or use the magnifier) to inspect the underlying data, explicitly linked excerpts and supporting or opposing topics. Open a source to read its passage. Missing or changed evidence is flagged; the panel never reads speaker notes or calls AI.
+- **Pitch Director**: Preview a 3-, 10- or 30-minute route, reveal a lesson step by step, or explore freely. Optionally ask AI for ordering and private speaking cues tailored to the audience. **2 minutes left** shortens only the remaining route; key conclusions and caveats can exceed the time target. Nothing rewrites the source deck.
 - **Dual-View Sync**: Switch seamlessly between the infinite canvas, docked outline sidebar (`⌘O`), and fullscreen Outliner, complete with Zen focus mode, Markdown note cards, and task filtering.
 
 ### Lossless Import & Export

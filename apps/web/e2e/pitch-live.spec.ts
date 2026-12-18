@@ -19,6 +19,7 @@ async function openLivePitch(page: Page) {
   const deck = compileSmartPitchDeck(doc, { sheetId: sheet.id, locale: "en" });
   deck.slides = ["private", "plan", "pilot", "outcome"].map((id, index): PitchSlideV2 => ({
     slideId: id, headline: ["Not for playback", "Pilot scope", "Pilot results", "Approve rollout"][index],
+    scqaStage: id === "plan" ? "situation" : id === "outcome" ? "answer" : "evidence",
     archetype: "bento-grid", variant: "bento-2x2", headlineEpistemic: "synthesis", hidden: index === 0,
     blocks: [{ kind: "cards", id: "points", items: [{ id: "point", title: "Context",
       body: { text: "Review the proposal", epistemic: "synthesis", sourceRefs: [] } }] }],
@@ -86,4 +87,37 @@ test("inspects an actual metric and an uncited page without revealing presenter 
   await page.keyboard.press("Escape");
   await expect(value).toBeFocused();
   await expect(stage(page)).toContainText("Pilot results");
+});
+
+test("directs the original deck, keeps the current page when shortening, and reveals a lesson in steps", async ({ page }) => {
+  await openLivePitch(page);
+  await action(page, "director").click();
+  await expect(page.locator("[data-pitch-route]")).toHaveCount(5);
+  await page.locator('[data-pitch-route="quick"]').click();
+  const route = page.locator("[data-pitch-route-page]");
+  await expect(route.first()).toContainText("Approve rollout");
+  await expect(route).toHaveCount(2);
+  await action(page, "start-route").click();
+  await expect(stage(page)).toContainText("Approve rollout");
+  await action(page, "two-minutes").click();
+  await expect(page.locator("[data-pitch-shortened]")).toBeVisible();
+  await expect(stage(page)).toContainText("Approve rollout");
+  await page.keyboard.press("ArrowRight");
+  await expect(stage(page)).toContainText("Pilot results");
+  await page.keyboard.press("Escape");
+  await expect(stage(page)).toContainText("Pilot results");
+  await action(page, "director").click();
+  await page.locator('[data-pitch-route="teach"]').click();
+  await action(page, "start-route").click();
+  await expect(stage(page)).toContainText("Pilot scope");
+  await expect(stage(page)).not.toContainText("Review the proposal");
+  await action(page, "reveal").click();
+  await expect(stage(page)).toContainText("Review the proposal");
+  await page.keyboard.press("ArrowRight");
+  await expect(stage(page)).toContainText("Pilot results");
+  await page.keyboard.press("Escape");
+  await action(page, "director").click();
+  await page.locator('[data-pitch-route="explore"]').click();
+  await action(page, "start-route").click();
+  await expect(page.locator("[data-pitch-map]")).toBeVisible();
 });

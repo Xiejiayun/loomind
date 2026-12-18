@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { revealCount } from "./presentation-route.js";
 import {
   computeSlideLayout,
   fitPitchFooterText,
@@ -143,6 +144,7 @@ export interface ImagePickerTrigger {
 }
 
 export const InspectClaimContext = React.createContext<((trigger: HTMLButtonElement, claim?: GroundedText) => void) | null>(null);
+export const TeachingContext = React.createContext<number | undefined>(undefined);
 
 export interface SlideRendererProps {
   doc: MindmapDocument;
@@ -710,6 +712,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
 
   const computed = useMemo(() => computeSlideLayout(slide, theme), [slide, theme]);
   const s = computed.normalizedSlide;
+  const revealed = React.useContext(TeachingContext);
+  const visible = (blockIndex: number, itemIndex = 0) => revealed === undefined || revealed > revealCount(slide, blockIndex) + itemIndex;
   const inspect = React.useContext(InspectClaimContext);
   const typo = computed.typography;
   const footerText = computed.footerTakeaway ?? fitPitchFooterText(
@@ -1015,6 +1019,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       return <React.Fragment key={layoutInfo.sourceIndex}>
         {content.items.map(item => {
           const raw = source.items[item.sourceIndex];
+          if (!visible(layoutInfo.sourceIndex, item.sourceIndex)) return null;
           if (!raw) throw new Error("Pitch bullet layout points to a missing source item");
           const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateManualBlock(layoutInfo.sourceIndex, b => b.kind === "bullets"
             ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex ? fn(value) : value) } : b);
@@ -1053,6 +1058,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
           })}</tr></thead>
           <tbody>{content.rows.map(row => {
             const rawRow = source.rows[row.sourceIndex];
+            if (!visible(layoutInfo.sourceIndex, row.sourceIndex)) return null;
             if (!rawRow) throw new Error("Pitch table layout points to a missing source row");
             const surface = rawRow.highlight ? theme.bgAccentTint : row.sourceIndex % 2 ? theme.bgSurfaceAlt : theme.bgSurface;
             return <tr key={row.sourceIndex} className="lm-pitch-card group" data-pitch-source-index={row.sourceIndex} style={{ height: row.rect.h }}>
@@ -1082,6 +1088,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       return <React.Fragment key={layoutInfo.sourceIndex}>
         {content.items.map(item => {
           const raw = source.items[item.sourceIndex];
+          if (!visible(layoutInfo.sourceIndex, item.sourceIndex)) return null;
           if (!raw) throw new Error("Pitch card layout points to a missing source card");
           const sourceIndex = item.sourceIndex;
           const move = (offset: -1 | 1) => updateBlock(layoutInfo.sourceIndex, b => {
@@ -2611,6 +2618,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       </header>
       {/* Content Blocks */}
       {computed.blockRects.map((info) => {
+        if (!visible(info.sourceIndex)) return null;
         const block = s.blocks[info.sourceIndex];
         if (!block || block.kind !== info.kind || block.id !== info.blockId) throw new Error("Pitch layout points to a missing source block");
         return <div key={info.sourceIndex} data-pitch-source-block-index={info.sourceIndex} data-pitch-block-id={block.id} style={{ display: "contents" }}>
@@ -2619,7 +2627,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       })}
 
       {/* Footer text, evidence, warning, and counter occupy separate shared slots. */}
-      <footer style={{ ...place(computed.footerRect), zIndex: 1 }}>
+      <footer hidden={revealed !== undefined && revealed < revealCount(slide)} style={{ ...place(computed.footerRect), zIndex: 1 }}>
         <div aria-hidden="true" style={{ position: "absolute", inset: "0 0 auto", height: 1, backgroundColor: hex8ToCss(isHero || isDivider ? "#FFFFFF29" : theme.borderHairline) }} />
         {s.footerTakeaway ? denseText(footerText, denseSlotName(s.slideId, "footer", "takeaway"), slide.footerTakeaway?.text ?? s.footerTakeaway.text,
           isZh ? "编辑页脚结论" : "Edit footer takeaway", next => onPatchSlide?.({ footerTakeaway: { ...(slide.footerTakeaway ?? s.footerTakeaway!), text: next }, userEdited: true }, { manualContent: true }),

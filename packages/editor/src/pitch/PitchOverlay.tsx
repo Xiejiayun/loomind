@@ -44,6 +44,7 @@ import {
   MessageSquareText,
   MoreHorizontal,
   Network,
+  Clapperboard,
   Search,
   Palette,
   PanelLeftClose,
@@ -114,6 +115,7 @@ import {
 } from "./compiler.js";
 import {
   InspectClaimContext,
+  TeachingContext,
   mergeGapResearchSpeakerCaveats,
   type GapResearchTrigger,
   type ImagePickerTrigger,
@@ -125,6 +127,8 @@ import { LivingMap, PresentationPanel } from "./LivingMap.js";
 import { buildStoryMap } from "./presentation-map.js";
 import { DeepDive } from "./DeepDive.js";
 import { findClaimKey } from "./pitch-evidence.js";
+import { DirectorPanel } from "./DirectorPanel.js";
+import { finishInTwoMinutes, revealCount, slideSeconds, type PresentationRoute } from "./presentation-route.js";
 import { getSlideChartData } from "./chart-presentation.js";
 import { capturePitchSlideTarget, getPitchSourceSlideIndices, isPitchSlideTargetCurrent, isPitchSlideViewCurrent, type PitchSlideTarget } from "./source-target.js";
 import { SpeakerScriptPreview, SpeakerScriptView } from "./SpeakerScriptPreview.js";
@@ -659,7 +663,15 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   const [mode, setMode] = useState<PitchStudioMode>("studio");
   const [slideIdx, setSlideIdx] = useState(0);
-  const [presentIdx, setPresentIdx] = useState(0);
+  const [presentIdx, setRawPresentIdx] = useState(0);
+  const [directorOpen, setDirectorOpen] = useState(false);
+  const directorTrigger = useRef<HTMLButtonElement>(null);
+  const [route, setRoute] = useState<PresentationRoute | null>(null);
+  const [revealed, setRevealed] = useState(0);
+  const setPresentIdx = useCallback((next: React.SetStateAction<number>) => {
+    setRevealed(0);
+    setRawPresentIdx(next);
+  }, []);
   const [presentPanel, setPresentPanel] = useState<"map" | { claim?: string } | null>(null);
   const [followMap, setFollowMap] = useState(false);
   const mapTrigger = useRef<HTMLButtonElement>(null);
@@ -909,7 +921,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   }, [resolvedDeck, deckStreaming, mode]);
 
   const slides = resolvedDeck.slides;
-  const presentableEntries = useMemo(() => slides.map((slide, sourceIndex) => ({ slide, sourceIndex })).filter(entry => !entry.slide.hidden), [slides]);
+  const directorSlides = useMemo(() => directorOpen ? guardStalePitchSlidesForDelivery(resolvedDeck, sheet).slides : slides,
+    [directorOpen, resolvedDeck, sheet, slides]);
+  const presentableEntries = useMemo(() => (route?.pages ?? slides.map((_, index) => index))
+    .flatMap(sourceIndex => {
+      const slide = slides[sourceIndex];
+      return slide && !slide.hidden ? [{ slide, sourceIndex }] : [];
+    }), [route, slides]);
   const presentableSlides = useMemo(() => presentableEntries.map(entry => entry.slide), [presentableEntries]);
   const storyBranches = useMemo(() => mode === "present" && (followMap || presentPanel === "map")
     ? buildStoryMap(sheet, presentableSlides, t.pitch.mapMain) : [], [followMap, mode, presentPanel, presentableSlides, sheet, t.pitch.mapMain]);
@@ -922,6 +940,21 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const activePresentSlide = presentableSlides[safePresentIdx];
   const nextPresentSlide = presentableSlides[safePresentIdx + 1];
   const presentSourceIndex = presentableEntries[safePresentIdx]?.sourceIndex;
+  const directorCue = presentSourceIndex === undefined ? undefined : route?.cues.get(presentSourceIndex);
+  const teaching = route?.kind === "teach";
+  const revealSteps = teaching && activePresentSlide ? revealCount(activePresentSlide) : 0;
+  const moreSteps = revealed < revealSteps;
+  const stepPresentation = useCallback((direction: 1 | -1) => {
+    if ((direction === 1 && moreSteps) || (direction === -1 && revealed > 0)) {
+      setRevealed(count => Math.max(0, Math.min(revealSteps, count + direction)));
+      return;
+    }
+    setPresentIdx(index => Math.max(0, Math.min(presentableSlides.length - 1, index + direction)));
+  }, [moreSteps, revealed, revealSteps, presentableSlides.length, setPresentIdx]);
+  const shortenPresentation = () => {
+    const guarded = guardStalePitchSlidesForDelivery(resolvedDeck, sheet).slides;
+    setRoute(finishInTwoMinutes(guarded, presentableEntries.map(entry => entry.sourceIndex), safePresentIdx, route));
+  };
   // Capture the rendered raw page, before delivery guards create a projection.
   const presentSourceTarget = useMemo(() => presentSourceIndex === undefined ? undefined
     : capturePitchSlideTarget(doc, sheet.id, resolvedDeck, presentSourceIndex),
@@ -962,7 +995,18 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     setOverviewGridOpen(false);
     setMode("present");
   };
+  const startRoute = (next: PresentationRoute) => {
+    if (!next.pages.length) return;
+    setDirectorOpen(false);
+    setRoute(next);
+    setPresentIdx(0);
+    setOverviewGridOpen(false);
+    setFollowMap(next.kind === "explore");
+    setPresentPanel(next.kind === "explore" ? "map" : null);
+    setMode("present");
+  };
   const leavePresentation = useCallback(() => {
+    setRoute(null);
     setFollowMap(false);
     setPresentPanel(null);
     const index = presentableEntries[safePresentIdx]?.sourceIndex;
@@ -1923,7 +1967,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       // The nested source editor owns its complete focus and keyboard scope.
       if (sourceEditorSessionRef.current) return;
       // The modal actions popover owns Escape, Tab and navigation while open.
-      if (footerActionsOpen) return;
+      if (footerActionsOpen || directorOpen) return;
       if (mode === "present" && presentPanel) {
         if (presentPanel === "map" && e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
@@ -2063,11 +2107,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       } else if (e.key === "ArrowRight" || e.key === "PageDown" || (mode === "present" && e.key === " ")) {
         e.preventDefault();
         setPresentBlackout(false);
-        navigate((i) => Math.min(Math.max(0, navLength - 1), i + 1));
+        if (mode === "present") stepPresentation(1);
+        else navigate(index => Math.min(Math.max(0, navLength - 1), index + 1));
       } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
         e.preventDefault();
         setPresentBlackout(false);
-        navigate((i) => Math.max(0, i - 1));
+        if (mode === "present") stepPresentation(-1);
+        else navigate(index => Math.max(0, index - 1));
       } else if (e.key === "Home") {
         e.preventDefault();
         navigate(0);
@@ -2082,6 +2128,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     mode,
     slides.length,
     presentableSlides.length,
+    directorOpen,
+    stepPresentation,
+    setPresentIdx,
     setPitchMode,
     themeMenuOpen,
     archetypeMenuOpen,
@@ -2297,6 +2346,17 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </div>
         {aiError && <p role="alert" className="shrink-0 bg-red-500/15 px-4 py-2 text-sm text-red-200">{aiError}</p>}
 
+        {(teaching || route?.shortenedAt !== undefined) && <div className="flex shrink-0 items-center justify-center gap-3 px-3 py-1 text-xs text-indigo-200">
+          {teaching && moreSteps && <>
+            <span>{revealed === 0 ? t.pitch.teachQuestion : t.pitch.routeTeach}</span>
+            <button type="button" data-pitch-action="reveal" onClick={() => stepPresentation(1)} className="min-h-10 shrink-0 rounded-full bg-indigo-400/20 px-3 hover:bg-indigo-400/35">
+              {t.pitch.routeReveal} · {revealed}/{revealSteps}
+            </button>
+          </>}
+          {route?.shortenedAt !== undefined && <span role="status" data-pitch-shortened="">{t.pitch.twoMinutes} · {Math.max(0, presentableSlides.length - safePresentIdx - 1)}
+            {presentableSlides.slice(safePresentIdx + 1).reduce((total, slide) => total + slideSeconds(slide), 0) > 120 && " · " + t.pitch.routeOverBudget}
+          </span>}
+        </div>}
         {followMap && <button type="button" data-pitch-path="" onClick={() => setPresentPanel("map")}
           className="mx-auto flex min-h-9 max-w-full shrink-0 items-center gap-2 rounded-full px-4 text-xs text-indigo-200 hover:bg-white/10">
           <Network className="size-4 shrink-0" /><span className="truncate">{storyBranches.find(branch => branch.pages.includes(safePresentIdx))?.title}</span>
@@ -2304,23 +2364,25 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </button>}
         <div className="relative flex min-h-0 flex-1 items-center justify-center p-2 sm:p-4">
           <div className="flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center">
-            <InspectClaimContext.Provider value={(trigger, claim) => {
-              diveTrigger.current = trigger;
-              setPresentPanel({ claim: findClaimKey(presentSlide, claim) });
-            }}>
-              <SlideStage
-                doc={doc}
-                sheetId={sheet.id}
-                slide={presentSlide}
-                theme={activeTheme}
-                slideIndex={safePresentIdx}
-                sourceSlideIndex={presentableEntries[safePresentIdx]?.sourceIndex}
-                totalSlides={presentableSlides.length}
-                locale={locale}
-                mode="present"
-                readOnly
-              />
-            </InspectClaimContext.Provider>
+            <TeachingContext.Provider value={teaching ? revealed : undefined}>
+              <InspectClaimContext.Provider value={(trigger, claim) => {
+                diveTrigger.current = trigger;
+                setPresentPanel({ claim: findClaimKey(presentSlide, claim) });
+              }}>
+                <SlideStage
+                  doc={doc}
+                  sheetId={sheet.id}
+                  slide={presentSlide}
+                  theme={activeTheme}
+                  slideIndex={safePresentIdx}
+                  sourceSlideIndex={presentableEntries[safePresentIdx]?.sourceIndex}
+                  totalSlides={presentableSlides.length}
+                  locale={locale}
+                  mode="present"
+                  readOnly
+                />
+              </InspectClaimContext.Provider>
+            </TeachingContext.Provider>
           </div>
 
           {/* Presenter Console Side Panel (Next Slide Preview + Timer + Speaker Script) */}
@@ -2376,6 +2438,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     {t.pitch.speakerNotesTitle}
                   </div>
                   <div className="space-y-2.5 leading-relaxed text-slate-200">
+                    {directorCue && <p className="text-indigo-200">AI · {directorCue}</p>}
                     {presentNotes!.openingHook && (
                       <p className="rounded-lg bg-indigo-500/15 px-3 py-2 font-medium text-indigo-200">
                         {presentNotes!.openingHook}
@@ -2522,6 +2585,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               </div>
               <PresenterTimerControls timerStore={presentTimerStore} />
               <div className="max-h-[25dvh] space-y-2 overflow-y-auto overscroll-contain leading-relaxed opacity-90">
+                {directorCue && <p className="text-indigo-200">AI · {directorCue}</p>}
                 {presentNotes!.openingHook && (
                   <p className="font-medium text-indigo-300">{presentNotes!.openingHook}</p>
                 )}
@@ -2554,11 +2618,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           )}
           <div className="flex w-full max-w-xl flex-col items-center gap-1 rounded-2xl border border-white/15 bg-black/75 p-1 text-xs text-white shadow-xl sm:w-auto sm:max-w-full sm:flex-row sm:flex-wrap sm:justify-center sm:rounded-full sm:px-2">
             <div className="flex min-w-0 items-center justify-center gap-1">
-              <button type="button" disabled={safePresentIdx === 0} aria-label={t.pitch.prevSlide} onClick={() => setPresentIdx((i) => Math.max(0, i - 1))} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-30">
+              <button type="button" disabled={safePresentIdx === 0 && !revealed} aria-label={t.pitch.prevSlide} onClick={() => stepPresentation(-1)} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-30">
                 <ChevronLeft className="h-4 w-4" />
               </button>
               <span className="whitespace-nowrap px-1 font-mono font-semibold">{safePresentIdx + 1} / {presentableSlides.length}</span>
-              <button type="button" disabled={safePresentIdx >= presentableSlides.length - 1} aria-label={t.pitch.nextSlide} onClick={() => setPresentIdx((i) => Math.min(presentableSlides.length - 1, i + 1))} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-30">
+              <button type="button" disabled={safePresentIdx >= presentableSlides.length - 1 && !moreSteps} aria-label={t.pitch.nextSlide} onClick={() => stepPresentation(1)} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-30">
                 <ChevronRight className="h-4 w-4" />
               </button>
               <PresentElapsedBadge timerStore={presentTimerStore} />
@@ -2570,6 +2634,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               </button>
             </div>
             <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
+              {route?.shortenedAt === undefined && nextPresentSlide && <button type="button" data-pitch-action="two-minutes" onClick={shortenPresentation}
+                aria-label={t.pitch.twoMinutes} title={t.pitch.twoMinutes} className="inline-flex min-h-11 items-center gap-1 rounded-full px-2 font-mono text-amber-200 hover:bg-white/15">
+                <Clock className="size-3.5" />2′
+              </button>}
               <button ref={mapTrigger} type="button" data-pitch-action="living-map" aria-label={t.pitch.livingMap}
                 title={t.pitch.livingMap + " (M)"} aria-haspopup="dialog" onClick={() => setPresentPanel("map")}
                 className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full px-2 text-indigo-200 hover:bg-white/15">
@@ -3000,6 +3068,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             {t.pitch.exportPptx}
           </button>
 
+          <button type="button" ref={directorTrigger} data-pitch-action="director" aria-label={t.pitch.director} title={t.pitch.director} aria-haspopup="dialog"
+            disabled={deckStreaming || !presentableSlides.length || Boolean(pendingSlideProposal)} onClick={() => setDirectorOpen(true)}
+            className="inline-flex min-h-9 items-center gap-1 rounded-full border border-indigo-400/40 px-3 font-semibold text-indigo-700 hover:bg-indigo-500/15 disabled:opacity-50 dark:text-indigo-200">
+            <Clapperboard className="size-4" /><span className="hidden xl:inline">{t.pitch.director}</span>
+          </button>
           <button type="button" data-pitch-action="start-map" aria-label={t.pitch.mapStart} title={t.pitch.mapStart}
             onClick={() => { enterPresentation(); setPresentPanel("map"); }} disabled={deckStreaming || presentableSlides.length === 0}
             className="inline-flex items-center gap-1 rounded-full border border-indigo-400/40 bg-indigo-500/10 px-3 py-1 font-semibold text-indigo-700 hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-200">
@@ -4022,6 +4095,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           </div>
         </div>
       )}
+      {directorOpen && <PresentationPanel title={t.pitch.director} closeLabel={t.pitch.backToStudio} returnTo={directorTrigger} onClose={() => setDirectorOpen(false)}>
+        <DirectorPanel slides={directorSlides} initialAudience={resolvedDeck.intent?.audience}
+          ai={hasAi && !sourceSession && !sheet.sourceTask ? aiRuntime : undefined} onStart={startRoute} />
+      </PresentationPanel>}
       {sourceEditorPanel}
     </div>
   );
