@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createDocument, createSheet, createTopic, type MindmapDocument } from "@mindmap/core/model";
 import { expect, test, type Page } from "@playwright/test";
-import { confirmImport, openBlankEditor, openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { confirmImport, openBlankEditor, openFileDialog, useWorkspaceFixtures } from "./fixtures.js";
 
 test.use({ isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
 
@@ -68,12 +68,15 @@ test("the topic context menu deletes only its image and exports the change witho
   await upload(page, "evidence");
   await topic(page, "root").click();
   await topic(page, "evidence").click({ button: "right" });
-  await page.getByRole("button", { name: "Delete Image", exact: true }).click();
+  const menu = page.getByRole("menu");
+  const deleteImage = menu.getByRole("menuitem", { name: "Delete Image", exact: true });
+  await deleteImage.click();
   await expect(topic(page, "evidence").locator("img")).toHaveCount(0);
   await expect(topic(page, "evidence")).toContainText("Evidence");
   await expect(topic(page, "detail")).toBeVisible();
   await topic(page, "evidence").click({ button: "right" });
-  await expect(page.getByRole("button", { name: "Delete Image", exact: true })).toHaveCount(0);
+  await expect(menu).toBeVisible();
+  await expect(deleteImage).toHaveCount(0);
   await topic(page, "root").click();
 
   const exporting = await openFileDialog(page, "Export");
@@ -85,7 +88,6 @@ test("the topic context menu deletes only its image and exports the change witho
 });
 
 test("read-only maps keep their images and expose no image deletion controls", async ({ page }) => {
-  await useLocalFixtures(page, true);
   const id = "b20d682c-988a-48e2-8278-01796ed4faab";
   const document = imageDocument();
   document.sheets[0].rootTopic.image = { resourceId: "photo", width: 80, height: 60, pos: "top" };
@@ -93,16 +95,17 @@ test("read-only maps keep their images and expose no image deletion controls", a
     resourceId: "photo", mimeType: "image/svg+xml", width: 80, height: 60,
     sha256: createHash("sha256").update(photo.buffer).digest("hex"), dataBase64: photo.buffer.toString("base64"),
   };
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [
-    { id, title: "Image notes", access: "viewer", workspaceId: null, updatedAt: "2026-01-01T00:00:00Z" },
-  ] }));
+  await useWorkspaceFixtures(page, {
+    maps: [{ id, title: "Image notes", access: "viewer", workspaceId: null, updatedAt: "2026-01-01T00:00:00Z" }],
+  });
   await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document } }));
   await page.goto(`/app/mindmaps/${id}`);
   const root = topic(page, "root");
   await expect(root.locator("img")).toBeVisible();
   await root.click({ button: "right" });
-  await expect(page.getByRole("button", { name: "Copy (Ctrl+C)", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Delete Image", exact: true })).toHaveCount(0);
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "Copy (Ctrl+C)", exact: true })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Delete Image", exact: true })).toHaveCount(0);
   await expect(page.getByRole("toolbar", { name: "Canvas quick actions" })).toHaveCount(0);
   await root.click();
   await page.keyboard.press("Delete");
