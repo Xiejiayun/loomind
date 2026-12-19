@@ -39,10 +39,10 @@ export interface ChunkReloadDeps {
  * (typically after a new production deployment replaces hashed `/assets/*.js` chunks
  * while an older browser tab is still open).
  *
- * Returns `true` if a reload was initiated, or `false` if a reload already occurred
- * within the cooldown window (preventing infinite reload loops on offline / broken networks).
+ * Returns `false` while offline, during the cooldown, or when a guarded reload is unavailable.
  */
 export function attemptChunkReload(deps: ChunkReloadDeps = {}): boolean {
+  if (globalThis.navigator?.onLine === false) return false;
   const now = deps.now ? deps.now() : Date.now();
   const storage =
     deps.storage !== undefined
