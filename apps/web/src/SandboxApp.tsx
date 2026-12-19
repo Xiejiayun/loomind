@@ -20,14 +20,12 @@ import { mapTitle } from "./drafts/shared.js";
 import { importMindmapFileWithWarnings, SUPPORTED_IMPORT_EXTENSIONS } from "./file-import.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { navigate } from "./navigation.js";
-import { stageTryDocument } from "./try-handoff.js";
+import { SANDBOX_DRAFT_KEY, stageTryDocument } from "./try-handoff.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
 
 const TemplatePickerDialog = lazyWithChunkRecovery(() =>
   import("./TemplatePickerDialog.js").then(({ TemplatePickerDialog }) => ({ default: TemplatePickerDialog })),
 );
-
-export const SANDBOX_DRAFT_KEY = "loomind:sandbox-draft:v1";
 
 function loadSandboxDraft(): MindmapDocument {
   try {
@@ -41,22 +39,6 @@ function loadSandboxDraft(): MindmapDocument {
     // Ignore storage read errors
   }
   return getTemplate("blank-organic").create();
-}
-
-function saveSandboxDraft(doc: MindmapDocument): void {
-  try {
-    localStorage.setItem(SANDBOX_DRAFT_KEY, JSON.stringify(doc));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function clearSandboxDraft(): void {
-  try {
-    localStorage.removeItem(SANDBOX_DRAFT_KEY);
-  } catch {
-    // Ignore storage access errors
-  }
 }
 
 export function SandboxApp({
@@ -79,6 +61,8 @@ export function SandboxApp({
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState("");
+  const [draftFailed, setDraftFailed] = useState(false);
+  const [handoffFailed, setHandoffFailed] = useState(false);
   const [pendingImport, setPendingImport] = useState<{
     name: string;
     document: MindmapDocument;
@@ -87,34 +71,54 @@ export function SandboxApp({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatMessagesRef = useRef<AiChatMessage[]>([]);
+  const dirty = useRef(false);
+
+  const saveDraft = useCallback(() => {
+    if (!dirty.current) return;
+    try {
+      localStorage.setItem(SANDBOX_DRAFT_KEY, JSON.stringify(adapter.getDocument()));
+      dirty.current = false;
+      setDraftFailed(false);
+    } catch {
+      setDraftFailed(true);
+    }
+  }, [adapter]);
 
   useEffect(() => {
     let timer: number | undefined;
-    const unsub = adapter.subscribe(() => {
-      const current = adapter.getDocument();
+    const unsub = adapter.subscribe((current) => {
+      dirty.current = true;
       setTitle(mapTitle(current));
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        saveSandboxDraft(adapter.getDocument());
-      }, 240);
+      timer = window.setTimeout(saveDraft, 240);
     });
+    const saveWhenHidden = () => {
+      if (document.visibilityState === "hidden") saveDraft();
+    };
+    document.addEventListener("visibilitychange", saveWhenHidden);
+    window.addEventListener("pagehide", saveDraft);
     return () => {
+      document.removeEventListener("visibilitychange", saveWhenHidden);
+      window.removeEventListener("pagehide", saveDraft);
       unsub();
       window.clearTimeout(timer);
+      saveDraft();
     };
-  }, [adapter]);
+  }, [adapter, saveDraft]);
 
   const handleSaveToCloud = useCallback(() => {
-    const doc = adapter.getDocument();
-    saveSandboxDraft(doc);
-    stageTryDocument(doc, chatMessagesRef.current);
+    saveDraft();
+    if (!stageTryDocument(adapter.getDocument(), chatMessagesRef.current)) {
+      setHandoffFailed(true);
+      return;
+    }
     const dest = "/app?importTry=1";
     if (signedIn) {
       navigate(dest);
     } else {
       navigate(`/login?next=${encodeURIComponent(dest)}`);
     }
-  }, [adapter, signedIn]);
+  }, [adapter, saveDraft, signedIn]);
 
   const sandboxAiRuntime = useMemo<EditorAiRuntime>(
     () => ({
@@ -156,8 +160,7 @@ export function SandboxApp({
       if (imported.warnings.length > 0) {
         setPendingImport({ name: file.name, document: imported.document, warnings: imported.warnings });
       } else {
-        adapter.replaceDocument(imported.document);
-        saveSandboxDraft(imported.document);
+        applyImportedDoc(imported.document);
       }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : t.home.createError);
@@ -168,27 +171,35 @@ export function SandboxApp({
 
   function applyImportedDoc(doc: MindmapDocument) {
     adapter.replaceDocument(doc);
-    saveSandboxDraft(doc);
+    saveDraft();
     setPendingImport(null);
   }
 
   function handleReset() {
-    const fresh = getTemplate("blank-organic").create();
-    adapter.replaceDocument(fresh);
-    saveSandboxDraft(fresh);
+    applyImportedDoc(getTemplate("blank-organic").create());
     setNotice("");
   }
 
   return (
     <div className="lm-editor-host lm-sandbox-host">
-      {notice && (
+      {(notice || draftFailed || handoffFailed) && (
         <div className="lm-editor-alerts">
-          <div className="lm-editor-error" role="status">
-            <span>{notice}</span>
-            <button type="button" className="lm-text-button" onClick={() => setNotice("")}>
-              {t.common.close}
-            </button>
-          </div>
+          {(draftFailed || handoffFailed) && (
+            <div className="lm-editor-error" role="alert">
+              <span>{t.sync.localSaveError}</span>
+              <button type="button" className="lm-text-button" onClick={handoffFailed ? handleSaveToCloud : saveDraft}>
+                {t.common.retry}
+              </button>
+            </div>
+          )}
+          {notice && (
+            <div className="lm-editor-error" role="status">
+              <span>{notice}</span>
+              <button type="button" className="lm-text-button" onClick={() => setNotice("")}>
+                {t.common.close}
+              </button>
+            </div>
+          )}
         </div>
       )}
       <input
@@ -271,10 +282,7 @@ export function SandboxApp({
             open={templateOpen}
             theme={theme}
             onClose={() => setTemplateOpen(false)}
-            onSelect={async (doc) => {
-              adapter.replaceDocument(doc);
-              saveSandboxDraft(doc);
-            }}
+            onSelect={async (doc) => applyImportedDoc(doc)}
           />
         </Suspense>
       )}
