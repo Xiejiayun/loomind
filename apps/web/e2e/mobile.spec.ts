@@ -42,6 +42,24 @@ test("landing header and signed-in mobile editor keep touch targets and topic ed
   await expect(page.getByRole("application").getByText("Touch topic", { exact: true }).first()).toBeVisible();
 });
 
+test("sandbox navigation keeps all actions tappable on narrow phones", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.goto("/sandbox");
+  await expect(page.getByRole("application")).toBeVisible();
+  const navigation = page.locator(".lm-sandbox-host .lm-editor-navigation");
+  const controls = navigation.locator("a, button");
+  await expect(controls).toHaveCount(7);
+  for (const width of [412, 390, 375, 320]) {
+    await page.setViewportSize({ width, height: 640 });
+    for (const control of await controls.all()) await expectTouchTarget(control);
+    expect(await navigation.evaluate((bar) => bar.scrollWidth - bar.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await navigation.getByRole("button", { name: "Switch language" }).tap();
+  await page.getByRole("menuitemradio", { name: /简体中文/ }).tap();
+  await navigation.getByRole("link", { name: "Loomind 首页" }).tap();
+  await expect(page).toHaveURL("/");
+});
+
 test("phone panels stay below their toolbar and preserve a covered chat draft", async ({ page }) => {
   await openBlankEditor(page);
   const chatToggle = page.getByTitle("Toggle AI Chat Panel (⌘J)");
