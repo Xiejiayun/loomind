@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openBlankEditor } from "./fixtures.js";
+import { openBlankEditor, useLocalFixtures } from "./fixtures.js";
 
 type FixtureEvent = [string, Record<string, unknown>];
 
@@ -49,10 +49,40 @@ async function emit(page: Page, events: FixtureEvent[], close = false) {
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await installControlledStream(page);
-  await openBlankEditor(page);
+});
+
+test("keeps a manual illustration chosen while generation is still streaming", async ({ page }) => {
+  await useLocalFixtures(page, true);
+  await page.goto("/app");
+  await page.locator("#lm-home-prompt").fill("Draw an illustrated journal mind map for my weekly training");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  await expect(page.locator("html")).toHaveAttribute("data-fixture-ai-stream", "open");
+  const patch = { recommendedSkeleton: "illustrated-journal", root: {
+    title: "Winter fitness", children: [{ title: "Day one", illustrationHint: "🏃" }],
+  } };
+  await emit(page, [["map_patch", { partial: patch }]]);
+  const branch = page.getByRole("button", { name: /Change illustration · Day one/ });
+  await expect(branch.locator("img")).toHaveAttribute("data-theme-illustration", "fluent-person-running");
+  await branch.click();
+  const dialog = page.getByRole("dialog", { name: "Theme studio" });
+  await dialog.getByRole("button", { name: "Running shoe", exact: true }).click();
+  await dialog.getByRole("button", { name: "Apply theme" }).click();
+  await expect(branch.locator("img")).toHaveAttribute("data-theme-illustration", "fluent-running-shoe");
+  await expect(chat.getByRole("button", { name: "Stop generating" })).toBeVisible();
+  await emit(page, [
+    ["map_patch", { partial: { ...patch, root: { ...patch.root, children: [
+      { title: "Day one", illustrationHint: "🚴" }, { title: "Day two", illustrationHint: "🏊" },
+    ] } } }],
+    ["done", { summary: "Training complete", appliedCount: 3 }],
+  ], true);
+  await expect(chat.getByRole("button", { name: "Stop generating" })).toHaveCount(0);
+  await expect(page.locator('[data-theme-illustration="fluent-person-swimming"]')).toBeVisible();
+  await expect(branch.locator("img")).toHaveAttribute("data-theme-illustration", "fluent-running-shoe");
 });
 
 test("keeps every streamed delta and the final turn in persisted chat when completion arrives in the same burst", async ({ page }) => {
+  await openBlankEditor(page);
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
   const prompt = "Explain this map without changing it";
   await chat.getByRole("textbox").fill(prompt);
@@ -94,6 +124,7 @@ test("keeps every streamed delta and the final turn in persisted chat when compl
 
 for (const outcome of ["error", "abort"] as const) {
   test(`queued preview cannot overwrite ${outcome} or the next turn`, async ({ page }) => {
+    await openBlankEditor(page);
     const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
     await chat.getByRole("textbox").fill("Explain the current map");
     await chat.getByRole("button", { name: "Send" }).click();

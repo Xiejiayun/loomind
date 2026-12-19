@@ -9,6 +9,7 @@ import {
   type ExportFormat,
   type MindmapLayoutResult,
   type PitchExportReadinessSummary,
+  type TextMeasurer,
 } from "@loomind/core";
 import {
   downloadBlob,
@@ -22,7 +23,7 @@ import { resolveActivePitchDeck } from "../pitch/compiler.js";
 import { useExportAction } from "../use-export-action.js";
 import { FileDialog } from "./FileDialog.js";
 
-export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boolean; onClose: () => void }> = ({ layout, isDark = false, onClose }) => {
+export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: TextMeasurer; isDark?: boolean; onClose: () => void }> = ({ layout, measurer, isDark = false, onClose }) => {
   const doc = useMindmapStore((state) => state.doc);
   const { locale, t } = useEditorI18n();
   const { status, imageTooLarge, format, runExport } = useExportAction();
@@ -87,7 +88,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           label={status === "exporting" && format === "pdf" ? t.exportModal.pdfExporting : t.exportModal.pdfLabel}
           desc={t.exportModal.pdfDesc}
           onPreview={() => setPreviewFormat("pdf")}
-          onClick={() => void runExport(() => exportToVectorPdf(doc, layout, `${baseName}.pdf`), "pdf")}
+          onClick={() => void runExport(() => exportToVectorPdf(doc, layout, `${baseName}.pdf`, measurer), "pdf")}
         />
         <ExportBtn
           badge="PNG 1×"
@@ -98,7 +99,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           onClick={() => {
             setPngScaleNotice(null);
             void runExport(async () => {
-              const res = await exportToPngFile(doc, layout, { scale: 1, allowScaleFallback: true, filename: `${baseName}@1x.png` });
+              const res = await exportToPngFile(doc, layout, { measurer, scale: 1, allowScaleFallback: true, filename: `${baseName}@1x.png` });
               if (res?.autoScaled) setPngScaleNotice({ actual: String(res.appliedScale), requested: 1 });
             });
           }}
@@ -112,7 +113,9 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           onClick={() => {
             setPngScaleNotice(null);
             void runExport(async () => {
-              const res = await exportToPngFile(doc, layout, { scale: 2, allowScaleFallback: true, filename: `${baseName}@2x.png` });
+              const res = await exportToPngFile(doc, layout, {
+                measurer, scale: 2, allowScaleFallback: true, minFallbackScale: 1, filename: `${baseName}@2x.png`,
+              });
               if (res?.autoScaled) setPngScaleNotice({ actual: String(res.appliedScale), requested: 2 });
             });
           }}
@@ -127,6 +130,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
             setPngScaleNotice(null);
             void runExport(async () => {
               const res = await exportToPngFile(doc, layout, {
+                measurer,
                 scale: 3,
                 transparentBg: true,
                 allowScaleFallback: true,
@@ -142,7 +146,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           label={t.exportModal.svgLabel}
           desc={t.exportModal.svgDesc}
           onPreview={() => setPreviewFormat("svg")}
-          onClick={() => void runExport(() => exportToSvgFile(doc, layout, `${baseName}.svg`))}
+          onClick={() => void runExport(() => exportToSvgFile(doc, layout, `${baseName}.svg`, false, measurer))}
         />
         <ExportBtn
           badge="PPTX"

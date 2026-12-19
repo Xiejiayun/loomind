@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
-import { Check, ClipboardCopy, ClipboardPaste, Eraser, Image as ImageIcon, Palette, Pencil, X } from "lucide-react";
+import { ArrowUpRight, Check, ClipboardCopy, ClipboardPaste, Eraser, Image as ImageIcon, Palette, Pencil, X } from "lucide-react";
 import {
+  applyThemePatch,
   collectAllTopics,
+  createThemeCommand,
   getPaletteLabel,
   getSkeleton,
   getSkeletonInfo,
+  getPalette,
   hex8ToCss,
   PALETTE_LIST,
   SKELETON_LIST,
@@ -21,6 +24,7 @@ import { formatLabelsInput, isImeComposingEvent, labelsEqual, parseLabelsInput }
 import { MARKER_CATALOG, STICKER_CATALOG } from "./markers-catalog.js";
 import { StructureIcon } from "./structure-icons.js";
 import { ThemePreview } from "./ThemePreview.js";
+import { themeCards } from "./theme-studio.js";
 
 function collectIdsByDepth(root: MindmapTopic, targetDepth: number): string[] {
   const out: string[] = [];
@@ -132,15 +136,22 @@ const SWATCHES = [
   "#FFFFFFFF",
 ];
 
-export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
+interface FormatPanelProps {
+  isDark: boolean;
+  appearance?: "light" | "dark";
+  onOpenThemeStudio: () => void;
+  onOpenArtwork: (topicId: string) => void;
+}
+
+export const FormatPanel: React.FC<FormatPanelProps> = (props) => {
   const open = useMindmapStore((s) => s.formatPanelOpen);
   const zenMode = useMindmapStore((s) => s.zenMode);
   const viewMode = useMindmapStore((s) => s.viewMode);
   if (!open || zenMode || viewMode === "outline") return null;
-  return <FormatPanelContent isDark={isDark} />;
+  return <FormatPanelContent {...props} />;
 };
 
-const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
+const FormatPanelContent: React.FC<FormatPanelProps> = ({ isDark, appearance, onOpenThemeStudio, onOpenArtwork }) => {
   const doc = useMindmapStore((s) => s.doc);
   const selectedTopicIds = useMindmapStore((s) => s.selectedTopicIds);
   const styleClipboard = useMindmapStore((s) => s.styleClipboard);
@@ -159,8 +170,8 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
     manualScope ?? (selectedTopicIds.length > 0 ? "selected" : "all");
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
-  const theme = { ...doc.theme, ...sheet.theme };
-  const setTheme = (patch: Partial<MindmapThemeConfig>) => dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch });
+  const theme = applyThemePatch(doc.theme, sheet.theme);
+  const setTheme = (patch: Partial<MindmapThemeConfig>) => dispatch(createThemeCommand(doc, sheet.id, patch));
   const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
   const primaryId = selectedTopicIds[0] ?? sheet.rootTopic.id;
   const primaryTopic = topicMap.get(primaryId);
@@ -506,22 +517,29 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
         {/* TAB 2: Canvas Structure & Theme */}
         <Tabs.Content value="canvas" className="flex-1 space-y-5 overflow-y-auto p-4">
-          <Section title={t.format.themePresets}>
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-[11.5px] font-semibold text-[var(--lm-text-secondary)]">
+              <span>{t.format.themePresets}</span>
+              <button type="button" onClick={onOpenThemeStudio} aria-haspopup="dialog" aria-label={t.format.studio.title}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] px-2.5 text-[var(--lm-text-primary)] hover:border-[var(--lm-iris)] max-md:min-h-10">
+                {t.format.studio.title}<span className="text-[var(--lm-text-secondary)]">{THEME_PRESETS.length}</span>
+                <ArrowUpRight aria-hidden="true" className="size-3.5" />
+              </button>
+            </div>
             <div className="grid grid-cols-2 gap-2" role="group" aria-label={t.format.themePresets}>
-              {THEME_PRESETS.map((preset) => {
+              {themeCards(theme, 6).map((preset) => {
                 const info = getSkeletonInfo(preset.skeletonId, locale);
-                const active = theme.skeletonId === preset.skeletonId && theme.paletteId === preset.paletteId
-                  && !theme.topicStyles && !theme.canvasColor && !theme.branchColors;
+                const active = preset.skeletonId === theme.skeletonId;
                 return (
                   <button
                     key={preset.skeletonId}
                     type="button"
                     title={`${info.name} · ${getPaletteLabel(preset.paletteId, locale)}\n${info.description}`}
                     aria-pressed={active}
-                    onClick={() => setTheme(preset)}
+                    onClick={() => { if (!active) setTheme(preset); }}
                     className={`min-w-0 rounded-xl border p-1 text-left transition ${active ? activeBtnCls : idleBtnCls}`}
                   >
-                    <ThemePreview preset={preset} isDark={isDark} />
+                    <ThemePreview preset={preset} appearance={appearance} />
                     <span className="mt-1 flex h-5 items-center justify-between gap-1 px-1.5 text-[11.5px]">
                       <span className="truncate">{info.name}</span>
                       {active && <Check aria-hidden="true" className="size-3.5 shrink-0" />}
@@ -547,7 +565,13 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                 </span>
               </button>
             )}
-          </Section>
+            {getSkeleton(theme.skeletonId).illustrations && theme.showIllustrations !== false && (
+              <button type="button" aria-haspopup="dialog" onClick={() => onOpenArtwork(primaryId)}
+                className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] px-3 text-left font-medium hover:border-[var(--lm-iris)]">
+                {t.format.studio.artwork}<ArrowUpRight aria-hidden="true" className="size-4" />
+              </button>
+            )}
+          </div>
 
           <Section title={t.format.canvasStructure} isDark={isDark}>
             <div className="grid grid-cols-3 gap-2">
@@ -639,7 +663,8 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
           <Section title={t.format.palette} isDark={isDark}>
             <div className="grid grid-cols-2 gap-2">
-              {PALETTE_LIST.map((pal) => {
+              {PALETTE_LIST.map(({ id }) => {
+                const pal = getPalette(id, appearance);
                 const active = theme.paletteId === pal.id && !theme.canvasColor && !theme.branchColors;
                 return (
                   <button
@@ -651,20 +676,10 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                       active ? activeBtnCls : idleBtnCls
                     }`}
                   >
-                    <span
-                      className={`flex h-5 w-5 shrink-0 overflow-hidden rounded-full border ${
-                        isDark ? "border-white/20" : "border-black/15"
-                      }`}
-                      style={{ backgroundColor: hex8ToCss(pal.canvasBg) }}
-                    >
-                      <span
-                        className="h-full w-1/2"
-                        style={{ backgroundColor: hex8ToCss(pal.rootFill) }}
-                      />
-                      <span
-                        className="h-full w-1/2"
-                        style={{ backgroundColor: hex8ToCss(pal.branches[0]) }}
-                      />
+                    <span className="flex h-5 w-8 shrink-0 overflow-hidden rounded-md border border-[var(--lm-border-strong)]" aria-hidden="true">
+                      {[pal.canvasBg, pal.rootFill, ...pal.branches.slice(0, 3)].map((color, index) => (
+                        <span key={index} className="flex-1" style={{ backgroundColor: hex8ToCss(color) }} />
+                      ))}
                     </span>
                     <span className="truncate text-[11.5px] font-medium">{getPaletteLabel(pal.id, locale)}</span>
                   </button>

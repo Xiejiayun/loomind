@@ -40,6 +40,7 @@ interface NodeLayerProps {
   onPlayVideo?: (video: { videoId: string; startSeconds: number; title?: string; topicId?: string }, opener?: HTMLElement | null) => void;
   onOpenEvidence?: (topicId: string) => void;
   onOpenNote?: (topicId: string) => void;
+  onOpenArtwork?: (topicId: string) => void;
   onUpdateCallout: (topicId: string, text: string | null) => void;
   onStartDrag: (topicId: string, e: React.PointerEvent) => void;
   onStartResizeWidth: (topicId: string, e: React.PointerEvent) => void;
@@ -76,6 +77,7 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
     onPlayVideo,
     onOpenEvidence,
     onOpenNote,
+    onOpenArtwork,
     onUpdateCallout,
     onStartDrag,
     onStartResizeWidth,
@@ -270,6 +272,7 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
                 onPlayVideo={onPlayVideo}
                 onOpenEvidence={onOpenEvidence}
                 onOpenNote={onOpenNote}
+                onOpenArtwork={onOpenArtwork}
                 onUpdateCallout={onUpdateCallout}
                 onStartDrag={onStartDrag}
                 onStartResizeWidth={onStartResizeWidth}

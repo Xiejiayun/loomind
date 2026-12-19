@@ -218,6 +218,14 @@ export interface EditorMessages {
     spacingBalanced: string;
     spacingSpacious: string;
     themePresets: string;
+    studio: {
+      artwork: string; artTopic: string; autoArt: string; noArt: string; enableArt: string; occupied: string;
+      changeArt: string; defaultArt: string;
+      previousTopic: string; nextTopic: string; searchArt: string; artCategory: string; moreArt: string;
+      title: string; browse: string; customize: string; original: string; preview: string; apply: string; reset: string;
+      all: string; light: string; dark: string; saved: string; save: string; remove: string; empty: string; storageError: string;
+      background: string; branch: string; resetColors: string; allSheets: string; previewError: string;
+    };
     showIllustrations: string;
     skeleton: string;
     palette: string;

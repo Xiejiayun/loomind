@@ -204,7 +204,7 @@ export function getExportFidelityReport(
     add(isEn ? "Source citations" : "来源引用", "omitted", topics.reduce((total, topic) => total + (topic.provenance?.citations?.length ?? 0), 0),
       isEn ? "Use JSON to keep the source and quotation for each claim." : "需要保留引用来源和原文时，请使用 JSON。");
     add(isEn ? "Topic annotations" : "主题附加信息", "omitted", outline.filter((topic) =>
-      topic.properties?.length || topic.callout || topic.edgeLabel || topic.markers?.length || topic.stickerId ||
+      topic.properties?.length || topic.callout || topic.edgeLabel || topic.markers?.length || topic.stickerId || topic.illustrationId || topic.illustrationHint ||
       (markdown && (topic.subtitle || topic.labels?.length)) ||
       (topic.href && (markdown || topic.href.kind !== "url" || !sanitizeSafeHref(topic.href.target) || topic.href.label)),
     ).length, isEn ? "These topics have annotations or links the format cannot store." : "这些主题含有格式无法保留的附加信息或链接。");

@@ -255,7 +255,7 @@ const NODE_ACTION_PROMPTS: Partial<Record<WorkerAiIntent, string>> = {
   elaborateNote:
     "ACTION (elaborateNote): Write a high-signal, structured Markdown note for the target node via `setNote` (include concrete Context/Rationale, Step-by-step Actionable Details or Real Examples with numbers/rules, Edge Cases/Pitfalls, and Acceptance Criteria). Reference existing sibling/child context and source passages if provided.",
   restyle:
-    `ACTION (restyle): Choose the single best-fitting visual structure (mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix), palette (${PALETTE_IDS.join(", ")}), and optional skeleton (${SKELETON_IDS.join(", ")}) for the current map's content via \`setStyle\`. For an illustrated journal, pair illustrated-journal with apricot-paper. Explain briefly why the structure matches the content.`,
+    `ACTION (restyle): Choose the single best-fitting visual structure (mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix), palette (${PALETTE_IDS.join(", ")}), and optional skeleton (${SKELETON_IDS.join(", ")}) for the current map's content via \`setStyle\`. For an illustrated journal, pair illustrated-journal with apricot-paper. The same skeleton matches illustrations to topic titles with any palette, including alpine-mist and deep-space. For a graphic poster pair block-print with cobalt-pop. Explain briefly why the structure matches the content.`,
   critique:
     "RED TEAM AUDIT MODE: Rigorously audit the mind map outline and notes. Identify (1) unsupported claims lacking source evidence, (2) contradictions across branches or materials, and (3) missing counter-arguments, risks, or blind spots. Emit concrete, actionable critique children under the relevant topic(s) using labels like ['Red Team', 'Evidence'] or ['质检', '证据缺失'], with origin: 'ai', and summarize the key audit findings in message.",
 };
@@ -296,12 +296,13 @@ const TOPIC_IMAGE_SCHEMA = {
   required: ["url"],
 };
 
-function buildTopicNodeSchema(remainingDepth: number): Record<string, unknown> {
+function buildTopicNodeSchema(remainingDepth: number, mainBranch = false): Record<string, unknown> {
   return {
     type: "object",
     properties: {
       title: { type: "string" },
       subtitle: { type: "string" },
+      ...(mainBranch ? { illustrationHint: { type: "string" } } : {}),
       structure: { type: "string", enum: [...TOPIC_STRUCTURES_ENUM] },
       task: {
         oneOf: [
@@ -369,11 +370,12 @@ export const GENERATE_MAP_JSON_SCHEMA = {
       properties: {
         title: { type: "string" },
         subtitle: { type: "string" },
+        illustrationHint: { type: "string" },
         note: { type: "string" },
         callout: { type: "string" },
         properties: { type: "array", items: TOPIC_PROPERTY_ITEM_SCHEMA },
         image: TOPIC_IMAGE_SCHEMA,
-        children: { type: "array", items: buildTopicNodeSchema(3) },
+        children: { type: "array", items: buildTopicNodeSchema(3, true) },
       },
       required: ["title"],
     },

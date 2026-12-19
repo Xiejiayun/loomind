@@ -1,3 +1,4 @@
+import { getLocale, getTemplateInfo } from "../i18n.js";
 import {
   createDocument,
   createRichText,
@@ -5,10 +6,12 @@ import {
   createTopic,
   type MindmapDocument,
   type MindmapStructure,
+  type MindmapThemeConfig,
   type PaletteId,
   type SkeletonId,
 } from "../model/document.js";
-import { JOURNAL_THEME } from "./presets.js";
+import { BLOCK_PRINT_THEME, JOURNAL_THEME } from "./presets.js";
+import { nightSky, posterWorkshop, trailNotes, type StarterTopics } from "./starter-topics.js";
 
 export interface MindmapTemplate {
   id: string;
@@ -27,6 +30,21 @@ function journalBranch(id: string, title: string, direction: "left" | "right", g
       children: [createTopic(`${id}-${index}-a`, first), createTopic(`${id}-${index}-b`, second)],
     })),
   });
+}
+
+function themedStarter(id: string, theme: MindmapThemeConfig, topics: StarterTopics): MindmapTemplate {
+  return {
+    id, ...getTemplateInfo(id, "zh"), structure: "mindmap", skeletonId: theme.skeletonId, paletteId: theme.paletteId,
+    create: () => {
+      const locale = getLocale();
+      const { name } = getTemplateInfo(id, locale);
+      const children = topics[locale].map(([title, first, second], index) => {
+        const branch = `${id}-${index}`;
+        return createTopic(branch, title, { children: [createTopic(`${branch}-a`, first), createTopic(`${branch}-b`, second)] });
+      });
+      return createDocument([createSheet(id, name, createTopic(`${id}-root`, name, { children }))], theme);
+    },
+  };
 }
 
 export const TEMPLATES: MindmapTemplate[] = [
@@ -107,6 +125,9 @@ export const TEMPLATES: MindmapTemplate[] = [
       })),
     ], JOURNAL_THEME),
   },
+  themedStarter("trail-notes", { ...JOURNAL_THEME, paletteId: "alpine-mist" }, trailNotes),
+  themedStarter("night-sky", { ...JOURNAL_THEME, paletteId: "deep-space" }, nightSky),
+  themedStarter("poster-workshop", BLOCK_PRINT_THEME, posterWorkshop),
   {
     id: "quarterly-okr",
     name: "季度 OKR 拆解",

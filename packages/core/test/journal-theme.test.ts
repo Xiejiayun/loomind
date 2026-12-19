@@ -35,7 +35,7 @@ describe("illustrated journal themes", () => {
 
   it("applies a sheet preset in one reversible command without modifying the topics or other sheets", () => {
     const root = createTopic("root", "Notes", {
-      children: [createTopic("child", "Hand styled", { style: { textColor: "#123456FF", fontSize: 19 } })],
+      children: [createTopic("child", "Hand styled schedule", { style: { textColor: "#123456FF", fontSize: 19 } })],
     });
     const doc = createDocument([
       createSheet("first", "First", root, { theme: {
@@ -136,7 +136,7 @@ describe("illustrated journal themes", () => {
 
   it("embeds each decorative SVG once and never creates document assets", () => {
     const doc = journal();
-    doc.sheets[0].rootTopic.children.push(createTopic("extra", "One more"));
+    doc.sheets[0].rootTopic.children.push(createTopic("extra", "Schedule"));
     const svg = serializeToSvg(doc);
     expect(svg.match(/<defs><g id="theme-art-/g)).toHaveLength(7);
     expect(svg.match(/<use href="#theme-art-/g)).toHaveLength(8);

@@ -8,6 +8,7 @@ import {
   ListTree,
   Maximize2,
   MoreHorizontal,
+  Palette,
   PanelRight,
   Play,
   Redo2,
@@ -26,6 +27,7 @@ interface TopToolbarProps {
   onToggleAi?: () => void;
   onToggleOutlineSidebar?: () => void;
   onToggleFormat?: () => void;
+  onOpenThemeStudio?: () => void;
   onOpenImport?: () => void;
   onOpenExport?: () => void;
   onOpenDecisionBrief?: () => void;
@@ -41,6 +43,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
   onToggleAi,
   onToggleOutlineSidebar,
   onToggleFormat,
+  onOpenThemeStudio,
   onOpenImport,
   onOpenExport,
   onOpenDecisionBrief,
@@ -96,15 +99,15 @@ export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
       className="@container/toolbar relative z-20 w-full shrink-0 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] text-xs text-[var(--lm-text-primary)] backdrop-blur-xl transition-colors"
     >
       <div
-        className="grid h-auto w-full grid-cols-[auto_1fr_auto] items-center gap-0 px-1.5 max-[380px]:px-1
-          max-md:[&_button]:min-h-10 max-md:[&_button]:min-w-10 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4
+        className="grid h-auto w-full grid-cols-[auto_1fr_auto] items-center gap-0 px-1.5 max-[380px]:px-1 max-[330px]:px-0
+          max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4
           md:@[880px]/toolbar:flex md:@[880px]/toolbar:h-[51px] md:@[880px]/toolbar:justify-between md:@[880px]/toolbar:gap-2 md:@[880px]/toolbar:px-3
           md:@[1280px]/toolbar:gap-3 md:@[1280px]/toolbar:px-4"
       >
         {/* Left: Host Context + Panel Toggles */}
         <div className="contents md:@[880px]/toolbar:flex md:@[880px]/toolbar:min-w-0 md:@[880px]/toolbar:flex-1 md:@[880px]/toolbar:items-center md:@[880px]/toolbar:gap-1.5 md:@[1280px]/toolbar:gap-2">
           {accountControl && (
-            <div className="col-span-full flex min-w-0 items-center border-b border-[var(--lm-border-subtle)] md:@[880px]/toolbar:shrink md:@[880px]/toolbar:border-b-0">
+            <div className="lm-toolbar-host col-span-full flex min-w-0 items-center border-b border-[var(--lm-border-subtle)] md:@[880px]/toolbar:shrink md:@[880px]/toolbar:border-b-0">
               {accountControl}
             </div>
           )}
@@ -159,7 +162,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
           {!readOnly && (
             <>
               {viewMode === "outline" && (
-                <div className="mx-1 h-4 w-px bg-[var(--lm-border-subtle)]" />
+                <div className="mx-1 h-4 w-px bg-[var(--lm-border-subtle)] max-sm:hidden" />
               )}
               <button
                 type="button"
@@ -224,7 +227,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
           )}
 
           {onOpenDecisionBrief && <button type="button" onClick={onOpenDecisionBrief} aria-label={t.decisionBrief.title} title={t.decisionBrief.title}
-            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium ${activePillCls} ${focusCls}`}>
+            className={`hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium min-[368px]:flex ${activePillCls} ${focusCls}`}>
             <FileCheck2 className="h-3.5 w-3.5 shrink-0"/><span className="hidden @[1660px]/toolbar:inline">{t.decisionBrief.title}</span>
           </button>}
           {onOpenExport && (
@@ -249,6 +252,14 @@ export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
           {!readOnly && viewMode === "canvas" && (
             <>
               <div className={dividerCls} aria-hidden="true" />
+              {onOpenThemeStudio && (
+                <button type="button" onClick={onOpenThemeStudio} title={t.format.studio.title}
+                  aria-label={t.format.studio.title} aria-haspopup="dialog"
+                  className={`hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium transition @[1000px]/toolbar:inline-flex ${ghostBtnCls} ${focusCls}`}>
+                  <Palette className="size-3.5 shrink-0" />
+                  <span className="hidden @[1380px]/toolbar:inline">{t.format.studio.title}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => (onToggleFormat ? onToggleFormat() : setFormatPanelOpen(!formatPanelOpen))}
@@ -283,14 +294,26 @@ export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
                 sideOffset={6}
                 collisionPadding={8}
                 data-editor-theme={isDark ? "dark" : "light"}
-                className="lm-editor-theme z-50 w-48 rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-1.5 text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-2xl"
+                className="lm-editor-theme z-50 max-h-[var(--radix-popover-content-available-height)] w-48 overflow-y-auto overscroll-contain rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-1.5 text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-2xl"
               >
                 <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wider text-[var(--lm-text-muted)]">
                   {t.toolbar.viewSection}
                 </div>
+                {!readOnly && viewMode === "canvas" && onOpenThemeStudio && (
+                  <Popover.Close asChild>
+                    <button type="button" onClick={onOpenThemeStudio} aria-haspopup="dialog" className={menuItemCls}>
+                      <Palette className="size-3.5 shrink-0" /><span>{t.format.studio.title}</span>
+                    </button>
+                  </Popover.Close>
+                )}
                 {onOpenProposalRecovery && <Popover.Close asChild>
                   <button type="button" onClick={onOpenProposalRecovery} aria-label={proposalRecoveryLabel} className={menuItemCls}>
                     <History className="h-3.5 w-3.5 shrink-0"/><span>{proposalRecoveryLabel}</span>
+                  </button>
+                </Popover.Close>}
+                {onOpenDecisionBrief && <Popover.Close asChild>
+                  <button type="button" onClick={onOpenDecisionBrief} className={`min-[368px]:hidden ${menuItemCls}`}>
+                    <FileCheck2 className="h-3.5 w-3.5 shrink-0" /><span>{t.decisionBrief.title}</span>
                   </button>
                 </Popover.Close>}
                 {!readOnly && onToggleOutlineSidebar && viewMode === "canvas" && (

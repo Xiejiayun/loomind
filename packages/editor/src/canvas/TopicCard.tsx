@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { Check, ExternalLink, FileText, Minus, Play, X } from "lucide-react";
+import { Check, ExternalLink, FileText, Minus, Pencil, Play, X } from "lucide-react";
 import {
   buildTopicShapePath,
   formatProvenanceBadge,
+  getIllustrationLabel,
   hex8ToCss,
   isDarkFill,
   isSingleLineTitle,
@@ -165,6 +166,7 @@ export interface TopicCardProps {
   onPlayVideo?: (video: { videoId: string; startSeconds: number; title?: string; topicId?: string }, opener?: HTMLElement | null) => void;
   onOpenEvidence?: (topicId: string) => void;
   onOpenNote?: (topicId: string) => void;
+  onOpenArtwork?: (topicId: string) => void;
   onUpdateCallout?: (topicId: string, text: string | null) => void;
   onStartDrag: (topicId: string, e: React.PointerEvent) => void;
   onStartResizeWidth: (topicId: string, e: React.PointerEvent) => void;
@@ -195,6 +197,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
     onPlayVideo,
     onOpenEvidence,
     onOpenNote,
+    onOpenArtwork,
     onUpdateCallout,
     onStartDrag,
     onStartResizeWidth,
@@ -202,7 +205,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
   }) => {
     const [editingCallout, setEditingCallout] = useState(false);
     const [calloutDraft, setCalloutDraft] = useState("");
-    const { t } = useEditorI18n();
+    const { t, locale } = useEditorI18n();
     const isTransparentFill = layoutNode.fillColor.toUpperCase().endsWith("00");
     const darkBg =
       layoutNode.isDarkBg ??
@@ -304,6 +307,12 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       remotePeer,
     });
     const hoverGeometry = computeHoverOverlayGeometry(layoutNode);
+    const canChangeArt = onOpenArtwork && !readOnly && !editing && !editingCallout;
+    const artwork = layoutNode.illustration && (
+      <img src={themeIllustrationSrc(layoutNode.illustration, layoutNode.depth === 0)}
+        data-theme-illustration={layoutNode.illustration} alt="" draggable={false}
+        className={canChangeArt ? "block" : "pointer-events-none mx-auto mb-2 shrink-0"} />
+    );
 
     return (
       <div
@@ -481,15 +490,20 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
           )}
 
           {/* Top Image */}
-          {layoutNode.illustration && (
-            <img
-              src={themeIllustrationSrc(layoutNode.illustration)}
-              data-theme-illustration={layoutNode.illustration}
-              alt=""
-              draggable={false}
-              className="pointer-events-none mx-auto mb-2 shrink-0"
-            />
-          )}
+          {layoutNode.illustration && canChangeArt ? (
+            <button type="button" aria-haspopup="dialog" title={t.format.studio.changeArt}
+              aria-label={`${t.format.studio.changeArt} · ${richTextToPlainText(topic.title) || t.a11y.untitledTopic} · ${getIllustrationLabel(layoutNode.illustration, locale)}`}
+              className="group/art relative mx-auto mb-2 block shrink-0 cursor-pointer rounded-xl border-0 bg-transparent p-0 hover:bg-blue-500/10 focus-visible:outline-2 focus-visible:outline-blue-500"
+              onPointerDown={event => event.stopPropagation()}
+              onDoubleClick={event => event.stopPropagation()}
+              onKeyDown={event => { if (!event.metaKey && !event.ctrlKey) event.stopPropagation(); }}
+              onClick={event => { event.stopPropagation(); onOpenArtwork(topic.id); }}>
+              {artwork}
+              <span aria-hidden="true" className="pointer-events-none absolute -right-1 bottom-0 rounded-full bg-blue-600 p-1 text-white opacity-0 shadow-sm transition-opacity group-hover/art:opacity-100 group-focus-visible/art:opacity-100">
+                <Pencil size={12} />
+              </span>
+            </button>
+          ) : artwork}
           {(() => {
             const topSrc = topic.image?.pos === "top" && !lodLow ? resolveInlineAssetImageSrc(asset) : undefined;
             if (!topSrc || !topic.image) return null;
@@ -938,6 +952,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       prev.onPlayVideo !== next.onPlayVideo ||
       prev.onOpenEvidence !== next.onOpenEvidence ||
       prev.onOpenNote !== next.onOpenNote ||
+      prev.onOpenArtwork !== next.onOpenArtwork ||
       prev.onUpdateCallout !== next.onUpdateCallout ||
       prev.onStartDrag !== next.onStartDrag ||
       prev.onStartResizeWidth !== next.onStartResizeWidth ||

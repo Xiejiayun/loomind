@@ -3,6 +3,7 @@ import {
   type MindmapDocument,
   type MindmapLayoutResult,
   type SvgExternalImagePlacement,
+  type TextMeasurer,
 } from "@loomind/core";
 import { preparePdfFonts } from "./pdf-fonts.js";
 
@@ -16,11 +17,13 @@ export class PngExportLimitError extends Error {
 }
 
 export interface PngExportOptions {
+  measurer?: TextMeasurer;
   scale?: number;
   transparentBg?: boolean;
   filename?: string;
   /** When true, automatically steps down `scale` to fit `MAX_PNG_PIXELS` / `MAX_PNG_DIMENSION` instead of throwing. */
   allowScaleFallback?: boolean;
+  minFallbackScale?: number;
   /** Optional same-origin proxy URL builder for CORS-blocked external HTTPS images (e.g. `/api/assets/proxy?url=...`). */
   assetProxyUrlBuilder?: (externalUrl: string) => string;
 }
@@ -85,8 +88,9 @@ export function exportToSvgFile(
   layout: MindmapLayoutResult,
   filename = "mindmap.svg",
   transparentBg = false,
+  measurer?: TextMeasurer,
 ): void {
-  const svg = serializeToSvg(doc, { layout, transparentBg, embedImages: true });
+  const svg = serializeToSvg(doc, { layout, measurer, transparentBg, embedImages: true });
   downloadBlob(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), filename);
 }
 
@@ -99,6 +103,7 @@ export async function exportToPngFile(
   const externalPlacements: SvgExternalImagePlacement[] = [];
   const svgStr = serializeToSvg(doc, {
     layout,
+    measurer: opts?.measurer,
     transparentBg: opts?.transparentBg,
     embedImages: true,
     externalImages: "omit",
@@ -134,7 +139,8 @@ export async function exportToPngFile(
     const maxByDim = Math.min(MAX_PNG_DIMENSION / width, MAX_PNG_DIMENSION / height);
     const maxByArea = Math.sqrt(MAX_PNG_PIXELS / (width * height));
     const safeContinuous = Math.floor(Math.min(maxByDim, maxByArea) * 100) / 100;
-    const candidates = [2, 1.5, 1, safeContinuous].filter((c) => c < requestedScale && c >= 0.2);
+    const minimum = Math.max(0.2, opts.minFallbackScale ?? 0.2);
+    const candidates = [2, 1.5, 1, safeContinuous].filter(candidate => candidate < requestedScale && candidate >= minimum);
     const matched = candidates.find((c) => fitsBudget(c));
     if (!matched) {
       throw new PngExportLimitError();
@@ -205,12 +211,13 @@ export async function exportToVectorPdf(
   doc: MindmapDocument,
   layout: MindmapLayoutResult,
   filename = "mindmap.pdf",
+  measurer?: TextMeasurer,
 ): Promise<void> {
   const [{ jsPDF }, { svg2pdf }] = await Promise.all([
     import("jspdf"),
     import("svg2pdf.js"),
   ]);
-  const svgStr = serializeToSvg(doc, { layout, transparentBg: false, embedImages: true });
+  const svgStr = serializeToSvg(doc, { layout, measurer, transparentBg: false, embedImages: true });
   const parser = new DOMParser();
   const svgEl = parser.parseFromString(svgStr, "image/svg+xml").documentElement;
   const width = Number(svgEl.getAttribute("width") ?? 1200);

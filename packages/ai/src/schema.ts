@@ -38,6 +38,7 @@ export interface AiTopicImage {
 export interface AiTopicNode {
   title: string;
   subtitle?: string;
+  illustrationHint?: string;
   /** Optional per-branch hybrid structure override (e.g. `timeline`, `treeTable`, `matrix`, `fishbone`, `logic`, `org`, `brace`). */
   structure?: MindmapStructure;
   task?: AiTopicTaskInput;
@@ -94,6 +95,7 @@ export const AiTopicSchema: z.ZodType<AiTopicNode> = z.lazy(() =>
   z.object({
     title: z.string().trim().min(1).max(120),
     subtitle: z.string().max(120).optional(),
+    illustrationHint: z.string().max(24).optional(),
     structure: MindmapStructureSchema.optional(),
     task: AiTopicTaskSchema.optional(),
     labels: z.array(z.string().max(18)).max(3).optional(),

@@ -8,7 +8,8 @@ import { LoroSyncAdapter } from "@loomind/core/loro";
 import { AI_CONTENT_POLICY } from "@loomind/core/ai-content-policy";
 import {
   collectPitchSlideGrounding, compileSmartPitchDeck, createSheet, createTopic, exportToXMind,
-  extractPitchSignals, importFromMarkdown, importFromXMind, serializeToSvg,
+  extractPitchSignals, getIllustrationSuggestions, illustrationFromEmoji, importFromMarkdown, importFromXMind, JOURNAL_THEME,
+  searchIllustrations, serializeToSvg,
 } from "@loomind/core";
 import { parseSseStream, verifyPitchSlide } from "@loomind/ai";
 import { DomTextMeasurer } from "@loomind/editor/dom-measurer";
@@ -19,6 +20,14 @@ assert.ok(isSupportedLocale(getLocale()));
 assert.ok(new LoroSyncAdapter(createDocument()).getDocument().sheets.length);
 assert.ok(AI_CONTENT_POLICY.length);
 assert.match(serializeToSvg(importFromXMind(exportToXMind(importFromMarkdown("# SDK smoke")))), /SDK smoke/);
+assert.equal(searchIllustrations("基因")[0], "fluent-dna");
+assert.equal(illustrationFromEmoji("🧬"), "fluent-dna");
+const cardio = getIllustrationSuggestions(createTopic("branch", "四周有氧进阶"), 1);
+assert.equal(cardio.suggested, "fluent-person-running");
+assert.ok(cardio.related.includes("fluent-running-shoe"));
+const journal = createDocument([createSheet("science", "Science", createTopic("root", "基因研究"))], JOURNAL_THEME);
+assert.match(serializeToSvg(journal), /Fluent Emoji Flat/);
+assert.match(readFileSync(new URL("../ARTWORK-NOTICES.txt", import.meta.resolve("@loomind/core")), "utf8"), /Microsoft Corporation/);
 assert.equal(typeof DomTextMeasurer, "function");
 assert.ok(MAX_DISPLAY_WIDTH > 0);
 const stream = new Response('event: message_delta\ndata: {"delta":"hello"}\n\n').body;

@@ -1,6 +1,6 @@
 import "./editor-styles.css";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
-import { ArrowRight, FileUp, LayoutGrid, RotateCcw, Sparkles } from "lucide-react";
+import { ArrowRight, CloudUpload, FileUp, LayoutGrid, RotateCcw, Sparkles } from "lucide-react";
 import {
   getTemplate,
   LocalImmerSyncAdapter,
@@ -215,7 +215,7 @@ export function SandboxApp({
             <span className="lm-editor-map-title" title={title}>
               {title}
             </span>
-            <span className="lm-editor-viewer-label @max-[1480px]/toolbar:hidden" title={s.localOnlyHint}>
+            <span className="lm-editor-viewer-label @max-[1000px]/navigation:hidden" title={s.localOnlyHint}>
               {s.badge}
             </span>
             <button
@@ -225,7 +225,7 @@ export function SandboxApp({
               title={t.home.templates}
             >
               <LayoutGrid size={13} aria-hidden="true" />
-              <span className="@max-[1660px]/toolbar:sr-only">{t.home.templates}</span>
+              <span className="@max-[1220px]/navigation:sr-only">{t.home.templates}</span>
             </button>
             <button
               type="button"
@@ -235,7 +235,7 @@ export function SandboxApp({
               title={t.home.importFile}
             >
               <FileUp size={13} aria-hidden="true" />
-              <span className="@max-[1660px]/toolbar:sr-only">
+              <span className="@max-[1220px]/navigation:sr-only">
                 {importing ? t.home.importingFile : t.home.importFile}
               </span>
             </button>
@@ -246,7 +246,7 @@ export function SandboxApp({
               title={s.resetBtn}
             >
               <RotateCcw size={13} aria-hidden="true" />
-              <span className="@max-[1660px]/toolbar:sr-only">{s.resetBtn}</span>
+              <span className="@max-[1220px]/navigation:sr-only">{s.resetBtn}</span>
             </button>
             <LanguageToggle />
             <ThemeToggle theme={theme} toggle={toggleTheme} />
@@ -256,9 +256,10 @@ export function SandboxApp({
               onClick={handleSaveToCloud}
               title={s.saveToCloudHint}
             >
-              <Sparkles size={13} aria-hidden="true" />
-              <span>{signedIn ? s.importToWorkspaceBtn : s.saveToCloudBtn}</span>
-              <ArrowRight size={13} aria-hidden="true" />
+              <CloudUpload className="@[720px]/navigation:hidden" size={16} aria-hidden="true" />
+              <Sparkles className="@max-[720px]/navigation:hidden" size={13} aria-hidden="true" />
+              <span className="@max-[720px]/navigation:sr-only">{signedIn ? s.importToWorkspaceBtn : s.saveToCloudBtn}</span>
+              <ArrowRight className="@max-[720px]/navigation:hidden" size={13} aria-hidden="true" />
             </button>
           </div>
         }

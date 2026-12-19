@@ -7,6 +7,7 @@ import {
   createTopic,
   findTopicLocation,
   generateId,
+  applyThemePatch,
   getThemePalette,
   hex8ToCss,
   richTextToPlainText,
@@ -22,6 +23,7 @@ import { findAncestorTopicIds } from "../chrome/find-replace.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { buildSelectionAnnouncement } from "./a11y.js";
+import { canvasBackground } from "./canvas-background.js";
 import {
   buildTakenTopicIds,
   cloneTopicWithFreshIds,
@@ -95,6 +97,7 @@ export interface HybridCanvasProps {
   onOpenEvidence?: (topicId: string) => void;
   onPlayVideo?: (video: { videoId: string; startSeconds: number; title?: string; topicId?: string }, opener?: HTMLElement | null) => void;
   onOpenNote?: (topicId: string) => void;
+  onOpenArtwork?: (topicId: string) => void;
   onRunTopicAiAction?: (topicId: string, action: NodeAiActionKind) => void;
   onNavigateCrossMapHref?: (mapId: string, topicId: string) => void;
   onOpenContextMenu?: (topicId: string, pos: { x: number; y: number }) => void;
@@ -139,6 +142,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   onOpenEvidence,
   onPlayVideo,
   onOpenNote,
+  onOpenArtwork,
   onRunTopicAiAction,
   onNavigateCrossMapHref,
   onOpenContextMenu,
@@ -174,7 +178,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   );
   const [widthPreview, setWidthPreview] = useState<{ topicId: string; width: number } | null>(null);
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
-  const centeredSheetRef = useRef<string | null>(null);
+  const centeredSheetRef = useRef<{ layout: string; theme: string } | null>(null);
   const userMovedCameraRef = useRef(false);
   const pinchingRef = useRef(false);
   const pointerInteractingRef = useRef(false);
@@ -335,7 +339,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     cancelDragRef.current?.();
     cancelPointerOpRef.current?.();
   }, [sheet.id, drillRootId, readOnly]);
-  const theme = useMemo(() => ({ ...doc.theme, ...sheet.theme }), [doc.theme, sheet.theme]);
+  const theme = useMemo(() => applyThemePatch(doc.theme, sheet.theme), [doc.theme, sheet.theme]);
   const palette = useMemo(() => getThemePalette(theme, appearance), [theme, appearance]);
   const workspaceCanvas = palette.id === "workspace" && !!appearance && !theme.canvasColor;
 
@@ -346,7 +350,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       const usableH = Math.max(180, vh - bottomDockInset);
       const fitted = computeFitCameraForBounds(layout.bounds, vw, usableH, {
         pad: 88,
-        minScale: 0.35,
+        minScale: vw < 768 ? undefined : 0.35,
         maxScale: workspaceCanvas ? 1 : 1.6,
       });
       return fitted;
@@ -385,13 +389,15 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
 
   // Synchronous pre-paint auto-fit on initial mount or sheet/structure/spacing change (zero jump!)
   const layoutKey = `${sheet.id}:${sheet.structure}:${sheet.spacing}:${drillRootId ?? ""}`;
+  const themeGeometry = `${theme.skeletonId}:${theme.showIllustrations !== false}`;
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    if (centeredSheetRef.current === layoutKey && cameraReady) return;
-    centeredSheetRef.current = layoutKey;
+    const previous = centeredSheetRef.current;
+    centeredSheetRef.current = { layout: layoutKey, theme: themeGeometry };
+    if (cameraReady && previous?.layout === layoutKey && (previous.theme === themeGeometry || userMovedCameraRef.current)) return;
     userMovedCameraRef.current = false;
     setViewportSize((prev) =>
       prev.width === rect.width && prev.height === rect.height
@@ -403,7 +409,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     applyTransformDom(next);
     setCamera(next);
     if (!cameraReady) setCameraReady(true);
-  }, [containerRef, layoutKey, cameraReady, computeFitCamera, setCamera, applyTransformDom]);
+  }, [containerRef, layoutKey, themeGeometry, cameraReady, computeFitCamera, setCamera, applyTransformDom]);
 
   // Streaming Auto-Fit: smoothly track growing mindmaps during AI generation while user hasn't manually moved camera
   const prevStreamBoundsRef = useRef<LayoutBox | null>(null);
@@ -1121,6 +1127,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       if (e.isComposing || e.keyCode === 229) return;
       const ks = keyStateRef.current;
       if (ks.editingTopicId || ks.pitchMode || !acceptsCanvasInput(editorRootRef.current)) return;
+      if (!e.metaKey && !e.ctrlKey && e.target instanceof Element && e.target.closest("button, [role='button']") && !containerRef.current?.contains(e.target)) return;
 
       const {
         sheet: curSheet,
@@ -1637,11 +1644,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       style={{
         contain: "layout paint",
         isolation: "isolate",
-        backgroundColor: hex8ToCss(palette.canvasBg),
-        backgroundImage: theme.canvasColor || palette.showGrid === false ? "none" : palette.isDark
-          ? "radial-gradient(ellipse 65% 55% at 50% 45%, rgba(122,162,247,0.06), transparent 72%), radial-gradient(rgba(148,163,184,0.13) 1px, transparent 1px)"
-          : "radial-gradient(rgba(15,23,42,0.08) 1px, transparent 1px)",
-        backgroundSize: palette.isDark ? "100% 100%, 24px 24px" : "24px 24px",
+        ...canvasBackground(theme, palette),
       }}
       onPointerDown={handleCanvasPointerDown}
       onClick={() => {
@@ -1704,6 +1707,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
           onPlayVideo={onPlayVideo}
           onOpenEvidence={onOpenEvidence}
           onOpenNote={onOpenNote}
+          onOpenArtwork={connectSourceId || drillRootId || pitchMode || editingTopicId ? undefined : onOpenArtwork}
           onUpdateCallout={handleUpdateCallout}
           onStartDrag={handleStartDragTopic}
           onStartResizeWidth={handleStartResizeWidth}

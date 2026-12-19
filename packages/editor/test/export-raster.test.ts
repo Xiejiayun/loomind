@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MindmapDocument, MindmapLayoutResult } from "@loomind/core";
-import { downloadBlob, exportToPngFile, exportToVectorPdf, PngExportLimitError } from "../src/canvas/export-raster.js";
+import { downloadBlob, exportToPngFile, exportToSvgFile, exportToVectorPdf, PngExportLimitError } from "../src/canvas/export-raster.js";
 
 const serializeToSvgMock = vi.fn((..._args: unknown[]) => '<svg width="120" height="80" />');
 vi.mock("@loomind/core", () => ({ serializeToSvg: (...args: unknown[]) => serializeToSvgMock(...args) }));
@@ -78,6 +78,19 @@ describe("PNG failure cleanup", () => {
     expect(canvas.getContext).not.toHaveBeenCalled();
   });
 
+  it("offers an explicit standard retry instead of exporting HD below native size", async () => {
+    vi.useFakeTimers();
+    dimensions = { width: "4097", height: "4096" };
+    canvas.toBlob.mockImplementation(callback => callback(new Blob(["PNG"], { type: "image/png" })));
+    await expect(exportToPngFile(doc, layout, { scale: 2, allowScaleFallback: true, minFallbackScale: 1 })).rejects.toBeInstanceOf(PngExportLimitError);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    await expect(exportToPngFile(doc, layout, { scale: 1, allowScaleFallback: true })).resolves.toEqual({
+      appliedScale: 0.99, autoScaled: true,
+    });
+    expect(click).toHaveBeenCalledTimes(1);
+    vi.runAllTimers();
+  });
+
   it("accepts the exact pixel budget and a lower-scale retry", async () => {
     vi.useFakeTimers();
     canvas.toBlob.mockImplementation((callback: BlobCallback) => callback(new Blob(["PNG"], { type: "image/png" })));
@@ -89,6 +102,19 @@ describe("PNG failure cleanup", () => {
       autoScaled: true,
     });
     expect(click).toHaveBeenCalledTimes(2);
+    vi.runAllTimers();
+  });
+
+  it("uses the same text measurer as the editor layout for SVG, PNG and PDF", async () => {
+    vi.useFakeTimers();
+    serializeToSvgMock.mockClear();
+    canvas.toBlob.mockImplementation(callback => callback(new Blob(["PNG"], { type: "image/png" })));
+    const measurer = { measureRichText: vi.fn(), measurePlainText: vi.fn() };
+    exportToSvgFile(doc, layout, "map.svg", false, measurer);
+    await exportToPngFile(doc, layout, { measurer });
+    await exportToVectorPdf(doc, layout, "map.pdf", measurer);
+    expect(serializeToSvgMock).toHaveBeenCalledTimes(3);
+    for (const [, options] of serializeToSvgMock.mock.calls) expect(options).toMatchObject({ layout, measurer });
     vi.runAllTimers();
   });
 

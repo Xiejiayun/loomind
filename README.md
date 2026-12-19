@@ -46,7 +46,7 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Logic Chart** · **Org Chart** · **Brace Map**
 - **Timeline** · **Fishbone Diagram** · **Matrix**
 - **Tree Table** · **Indented List**
-- **15 curated starter templates in `@loomind/core`** spanning all 9 structures (including My Year in Moments, OKRs, SWOT Matrix, Annual Roadmap, System Architecture, Reading Notes, Fishbone RCA, Org Chart, Product Launch Tree Table, Meeting Minutes, Project WBS, Decision Evaluation, Sprint Retro, and Course Study Guide), available programmatically via `TEMPLATES` and `getTemplate()` in the SDK.
+- **18 starter templates in `@loomind/core`** spanning all 9 structures. Browse map previews or search by name, subject, style or palette. Weekend Field Notes, A Night of Stargazing and Neighborhood Poster Workshop include editable topics in the current interface language. The SDK exposes `TEMPLATES` and `getTemplate()`.
 - **Focused web creation (`/app`)**: Start directly from the workspace home composer by entering an AI prompt, pasting a Markdown/indented outline, or leaving the prompt empty and choosing **Create blank map** (which starts with one editable center topic in the selected space using the default organic layout, without sample branches or AI). Legacy `/app/create` links redirect to `/app`.
 
 ### Keyboard-First Canvas, Trackpad Gestures & Accessibility
@@ -59,9 +59,11 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Semantic ARIA accessibility** (`role="tree"` / `treeitem`, `aria-expanded`, `aria-level`, and polite screen-reader live announcements).
 
 ### Curated Themes, Rich Media & Hand-Drawn Sketch Style
-- **Six one-click theme presets**: Open **Format → Canvas → Theme presets** or search by name in `Ctrl/Cmd+K`. A preset pairs a skeleton and palette, resets theme-level overrides, and keeps the structure, content and individual topic styles. Undo restores the previous theme.
-- **Illustrated Journal**: Try **Templates → My Year in Moments** (`year-journal`) for an editable example. The center and main branches use built-in vector illustrations unless a topic has its own image or sticker. Turn off **Show theme illustrations** to keep the typography and colors without the artwork. Illustrations render locally in the editor and SVG, PNG and PDF exports; they do not add image assets to the document.
-- **12 built-in color palettes**: Workspace (light/dark adaptive), Rainbow, Aurora, Warm Paper, Midnight Neon, Obsidian Gold, Minimal Ink, Prism Vibrant, Forest Calm, Sunset Coral, Blueprint, and Apricot Paper.
+- **Theme studio**: Open it from the toolbar, **More actions** on small screens, or **Format → Canvas**. Preview seven distinct styles on your map, compare with **Original**, and mix a skeleton with any palette, canvas color and branch colors. A star saves the mix on this device (up to 24 favorites), not the map or its artwork choices. The format panel also offers six quick presets; `Ctrl/Cmd+K` finds all seven.
+- **Apply once, undo once**: Changing a preset replaces theme-level overrides but preserves the map structure, content and per-topic styles. Edits stay in preview until you apply. By default only the current sheet changes. **Apply to all sheets** shares the theme, not individual artwork choices.
+- **One Illustrated Journal, 1,133 vector illustrations**: **My Year in Moments**, **Weekend Field Notes** and **A Night of Stargazing** share 36 original drawings and 1,097 selected [Microsoft Fluent Emoji Flat](https://github.com/microsoft/fluentui-emoji) vectors. Switching an existing map to the journal matches the center and main branches locally by subject, not by branch position or palette. The matcher also considers subtitles, labels, child topics and optional hints from the original AI response. Unmatched branches get neutral stationery. No image search service is needed.
+- **Choose artwork**: Tap an illustration on the canvas, even while a map is being generated, or open **Format → Artwork** to restore a hidden illustration. Pick a topic in the preview or from the list. Related drawings appear first. Browse nine categories or search by name, keyword or emoji in ten languages using [Emojibase](https://github.com/milesj/emojibase) data. Pick an illustration, choose **No art** or return to **Auto**, then **Apply theme**. Existing images and stickers take priority. Turn off **Show theme illustrations** to hide all decorative art without losing your choices. SVG, PNG and PDF exports include the art without adding images to `doc.assets`.
+- **15 color palettes**: Workspace (light/dark adaptive), Rainbow, Aurora, Warm Paper, Midnight Neon, Obsidian Gold, Minimal Ink, Prism Vibrant, Forest Calm, Sunset Coral, Blueprint, Apricot Paper, Alpine Mist, Deep Space and Cobalt Pop.
 - **Rough.js hand-drawn mode**, 8 distinct topic shapes, boundaries, summaries, relationship arrows, rich-text editing (TipTap), **KaTeX math equations**, and aspect-ratio-preserving **WebP image compression** for pasted and uploaded images.
 - Dark-mode adaptive chrome and an interactive **Minimap** viewport navigator.
 
@@ -118,7 +120,7 @@ loomind/
 │       ├── migrations/   # D1 migrations for maps, sharing, AI, revisions, document blocks, collaboration, reviews, templates & sidebar preferences
 │       └── worker/       # Google / Turnstile auth, D1 drafts/revisions/collab, sharing & Pro AI proxy
 └── packages/
-    ├── core/             # Document schema, 9 layout engines, 15 templates, 12 palettes, Loro CRDT & I/O codecs
+    ├── core/             # Document schema, 9 layout engines, 18 templates, 15 palettes, Loro CRDT & I/O codecs
     ├── editor/           # Hybrid canvas, TipTap editor, Find & Replace, Outliner, Pitch Mode & chrome UI
     └── ai/               # Streaming SSE protocol, structured patcher & node-level AI action builders
 ```

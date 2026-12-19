@@ -1,16 +1,17 @@
 import { enablePatches, isDraft, produceWithPatches, type Patch } from "immer";
 import { getLocale, isChineseLocale } from "../i18n.js";
 import {
+  applyThemePatch,
   createRichText,
   createTopic,
   DEFAULT_FLOATING_POSITION,
   normalizeHexColor,
   quantizeCoord,
+  richTextToPlainText,
   type InlineAsset,
   type MindmapDocument,
   type MindmapSheet,
   type MindmapTask,
-  type MindmapThemeConfig,
   type MindmapTopic,
   type SheetIntentProfile,
   type TopicProperty,
@@ -520,16 +521,6 @@ function sanitizeSheetIntent(intent: SheetIntentProfile | null | undefined): She
   const updatedAt = typeof intent.updatedAt === "string" ? intent.updatedAt.trim().slice(0, 64) : "";
   if (updatedAt) out.updatedAt = updatedAt;
   return out;
-}
-
-function updateTheme<T extends Partial<MindmapThemeConfig>>(previous: T, patch: Partial<MindmapThemeConfig>): T {
-  const next = { ...previous, ...patch };
-  if (patch.paletteId) {
-    if (!("canvasColor" in patch)) delete next.canvasColor;
-    if (!("branchColors" in patch)) delete next.branchColors;
-  }
-  if (patch.skeletonId && !("topicStyles" in patch)) delete next.topicStyles;
-  return next;
 }
 
 interface InheritedTopicVisual {
@@ -1152,7 +1143,11 @@ function tryApplyFastCommand(
       const found = findTopicPathFast(sheet, cmd.topicId);
       if (!found) return emptyReduce(doc);
       if (found.loc.topic.title === cmd.title) return emptyReduce(doc);
-      return finishSingleTopicEdit(found, { ...found.loc.topic, title: cmd.title }, ["title"], cmd.topicId);
+      const nextTopic = { ...found.loc.topic, title: cmd.title };
+      if (nextTopic.illustrationHint && richTextToPlainText(found.loc.topic.title) !== richTextToPlainText(cmd.title)) {
+        delete nextTopic.illustrationHint;
+      }
+      return finishSingleTopicEdit(found, nextTopic, ["title", "illustrationHint"], cmd.topicId);
     }
     case "topic/setSubtitle": {
       const found = findTopicPathFast(sheet, cmd.topicId);
@@ -1435,6 +1430,22 @@ function tryApplyFastCommand(
         ? { ...found.loc.topic, stickerId: cmd.stickerId }
         : omitField(found.loc.topic, "stickerId");
       return finishSingleTopicEdit(found, nextTopic, ["stickerId"], cmd.topicId);
+    }
+    case "topic/setIllustration": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic = cmd.illustrationId
+        ? { ...found.loc.topic, illustrationId: cmd.illustrationId }
+        : omitField(found.loc.topic, "illustrationId");
+      return finishSingleTopicEdit(found, nextTopic, ["illustrationId"], cmd.topicId);
+    }
+    case "topic/setIllustrationHint": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic = cmd.illustrationHint
+        ? { ...found.loc.topic, illustrationHint: cmd.illustrationHint }
+        : omitField(found.loc.topic, "illustrationHint");
+      return finishSingleTopicEdit(found, nextTopic, ["illustrationHint"], cmd.topicId);
     }
     case "topic/setLabels": {
       const found = findTopicPathFast(sheet, cmd.topicId);
@@ -1824,9 +1835,9 @@ function applyMindmapCommandInternal(
     if (cmd.type === "theme/set") {
       if (cmd.sheetId) {
         const s = draft.sheets.find((x) => x.id === cmd.sheetId);
-        if (s) s.theme = updateTheme(s.theme ?? {}, cmd.patch);
+        if (s) s.theme = applyThemePatch(s.theme ?? {}, cmd.patch);
       } else {
-        draft.theme = updateTheme(draft.theme, cmd.patch);
+        draft.theme = applyThemePatch(draft.theme, cmd.patch);
       }
       return;
     }
@@ -2452,6 +2463,9 @@ function applyMindmapCommandInternal(
       case "topic/setTitle": {
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
+          if (loc.topic.illustrationHint && richTextToPlainText(loc.topic.title) !== richTextToPlainText(cmd.title)) {
+            delete loc.topic.illustrationHint;
+          }
           loc.topic.title = cmd.title;
           dirtyTopicIds.add(cmd.topicId);
         }
@@ -2565,6 +2579,24 @@ function applyMindmapCommandInternal(
         if (loc) {
           if (cmd.stickerId) loc.topic.stickerId = cmd.stickerId;
           else delete loc.topic.stickerId;
+          dirtyTopicIds.add(cmd.topicId);
+        }
+        break;
+      }
+      case "topic/setIllustration": {
+        const loc = findTopicLocation(sheet, cmd.topicId);
+        if (loc) {
+          if (cmd.illustrationId) loc.topic.illustrationId = cmd.illustrationId;
+          else delete loc.topic.illustrationId;
+          dirtyTopicIds.add(cmd.topicId);
+        }
+        break;
+      }
+      case "topic/setIllustrationHint": {
+        const loc = findTopicLocation(sheet, cmd.topicId);
+        if (loc) {
+          if (cmd.illustrationHint) loc.topic.illustrationHint = cmd.illustrationHint;
+          else delete loc.topic.illustrationHint;
           dirtyTopicIds.add(cmd.topicId);
         }
         break;

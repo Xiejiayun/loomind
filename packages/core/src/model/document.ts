@@ -1,3 +1,4 @@
+import { fluentIds } from "../generated/illustrations/ids.js";
 import type { PitchDeckV2, PitchMeeting } from "../pitch/schema.js";
 
 export type MindmapStructure =
@@ -23,14 +24,30 @@ export type TopicShape =
 
 export const SKELETON_IDS = [
   "xmind-organic", "classic-cards", "minimal-pill", "editorial-underline", "technical-elbow", "illustrated-journal",
+  "block-print",
 ] as const;
 export type SkeletonId = (typeof SKELETON_IDS)[number];
 
 export const PALETTE_IDS = [
   "xmind-rainbow", "aurora", "warm-paper", "midnight-neon", "obsidian-gold", "minimal-ink",
   "workspace", "prism-vibrant", "forest-calm", "sunset-coral", "blueprint", "apricot-paper",
+  "alpine-mist", "deep-space", "cobalt-pop",
 ] as const;
 export type PaletteId = (typeof PALETTE_IDS)[number];
+
+export const JOURNAL_ILLUSTRATION_IDS = [
+  "sketchbook", "calendar", "coffee", "plane", "satchel", "camera", "sprout",
+  "target", "bulb", "checklist", "chart", "coins", "team", "laptop", "book", "palette", "music",
+  "heart", "clock", "tools", "search", "medal",
+  "summit", "compass", "tent", "canoe", "meadow", "binoculars", "cabin",
+  "saturn", "rocket", "moon", "satellite", "comet", "telescope", "constellation",
+] as const;
+export type JournalIllustrationId = (typeof JOURNAL_ILLUSTRATION_IDS)[number];
+export type FluentIllustrationId = (typeof fluentIds)[number];
+export type ThemeIllustrationId = JournalIllustrationId | FluentIllustrationId;
+export const THEME_ILLUSTRATION_IDS: readonly [ThemeIllustrationId, ...ThemeIllustrationId[]] = [
+  ...JOURNAL_ILLUSTRATION_IDS, ...fluentIds,
+];
 
 export interface RichTextMark {
   type: "bold" | "italic" | "strike" | "code" | "textStyle" | "highlight" | "link";
@@ -181,6 +198,8 @@ export interface MindmapTopic {
   /** Rich XMind elements */
   markers?: string[]; // e.g. ["priority:1", "progress:half", "flag:red"]
   stickerId?: string; // e.g. "rocket", "lightbulb"
+  illustrationId?: ThemeIllustrationId | "none";
+  illustrationHint?: ThemeIllustrationId;
   labels?: string[]; // max 6, each <= 24 chars
   task?: MindmapTask;
   properties?: TopicProperty[]; // max 8 structured key-value items
@@ -579,6 +598,18 @@ export const DEFAULT_THEME_CONFIG: MindmapThemeConfig = {
   handdrawn: false,
   rainbowBranches: true,
 };
+
+export function applyThemePatch(previous: MindmapThemeConfig, patch?: Partial<MindmapThemeConfig>): MindmapThemeConfig;
+export function applyThemePatch(previous: Partial<MindmapThemeConfig>, patch?: Partial<MindmapThemeConfig>): Partial<MindmapThemeConfig>;
+export function applyThemePatch(previous: Partial<MindmapThemeConfig>, patch: Partial<MindmapThemeConfig> = {}) {
+  const next = { ...previous, ...patch };
+  if (patch.paletteId) {
+    if (!("canvasColor" in patch)) delete next.canvasColor;
+    if (!("branchColors" in patch)) delete next.branchColors;
+  }
+  if (patch.skeletonId && !("topicStyles" in patch)) delete next.topicStyles;
+  return next;
+}
 
 export function createSheet(
   id: string,

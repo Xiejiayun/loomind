@@ -1,4 +1,4 @@
-import { getSkeleton, getThemePalette, hasCustomStructurePlugins, type LayoutEngine, type MindmapDocument, type MindmapSheet, type MindmapTopic } from "@loomind/core";
+import { applyThemePatch, getSkeleton, getThemePalette, hasCustomStructurePlugins, type LayoutEngine, type MindmapDocument, type MindmapSheet, type MindmapTopic } from "@loomind/core";
 
 type Options = Parameters<LayoutEngine["prepare"]>[2];
 type PlaceLayout = ReturnType<LayoutEngine["prepare"]>;
@@ -115,7 +115,7 @@ export function createLayoutPreparer(engine: LayoutEngine) {
     place: PlaceLayout;
   } | undefined;
   return (doc: MindmapDocument, options?: Options): PlaceLayout => {
-    const sheet = activeSheet(doc), theme = { ...doc.theme, ...sheet.theme };
+    const sheet = activeSheet(doc), theme = applyThemePatch(doc.theme, sheet.theme);
     const builtInStructures = !hasCustomStructurePlugins();
     const skeleton = getSkeleton(theme.skeletonId);
     const palette = getThemePalette(theme, options?.appearance);

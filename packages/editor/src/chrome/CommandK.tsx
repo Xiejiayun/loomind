@@ -3,6 +3,7 @@ import { Command } from "cmdk";
 import { GitBranch, ListTree, Maximize, Palette, Play, Search, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
 import {
   collectAllTopics,
+  createThemeCommand,
   getPaletteLabel,
   getSkeletonInfo,
   PALETTE_LIST,
@@ -29,6 +30,7 @@ export interface CommandKProps {
   editorRootRef?: React.RefObject<HTMLDivElement | null>;
   viewportRef?: React.RefObject<HTMLDivElement | null>;
   onOpenFind?: () => void;
+  onOpenThemeStudio?: () => void;
   onOpenAi?: (initialPrompt?: string) => void;
 }
 
@@ -89,6 +91,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
   layout,
   viewportRef,
   onOpenFind,
+  onOpenThemeStudio,
   onOpenAi,
 }) => {
   const doc = useMindmapStore((s) => s.doc);
@@ -275,6 +278,14 @@ const CommandKDialog: React.FC<CommandKProps> = ({
             </Command.Group>
 
             <Command.Group heading={t.cmdk.groupActions} className={headingCls}>
+              {!readOnly && onOpenThemeStudio && (
+                <Command.Item onSelect={() => {
+                  onOpenChange(false);
+                  onOpenThemeStudio();
+                }} className={itemCls}>
+                  <Palette className="size-3.5" /> {t.format.studio.title}
+                </Command.Item>
+              )}
               {onOpenFind && (
                 <Command.Item
                   onSelect={() => {
@@ -387,7 +398,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
                     <Command.Item
                       key={preset.skeletonId}
                       onSelect={() => {
-                        dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch: preset });
+                        dispatch(createThemeCommand(doc, sheet.id, preset));
                         onOpenChange(false);
                       }}
                       className={itemCls}
@@ -403,7 +414,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
                     <Command.Item
                       key={p.id}
                       onSelect={() => {
-                        dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch: { paletteId: p.id } });
+                        dispatch(createThemeCommand(doc, sheet.id, { paletteId: p.id }));
                         onOpenChange(false);
                       }}
                       className={itemCls}

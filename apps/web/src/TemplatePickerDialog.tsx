@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { LayoutGrid, X } from "lucide-react";
-import { getTemplateInfo } from "@mindmap/core/i18n";
-import { getThemePalette, hex8ToCss, TEMPLATES, type MindmapDocument, type MindmapTemplate } from "@mindmap/core";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Search, X } from "lucide-react";
+import { getPaletteLabel, getSkeletonInfo, getTemplateInfo } from "@mindmap/core/i18n";
+import { TEMPLATES, type MindmapDocument, type MindmapTemplate } from "@mindmap/core";
 import { useI18n } from "./i18n.js";
+import { MapThumbnail } from "./MapThumbnail.js";
 import type { UiTheme } from "./ui.js";
 
 export function TemplatePickerDialog({ open, theme, onClose, onSelect }: {
@@ -15,6 +16,14 @@ export function TemplatePickerDialog({ open, theme, onClose, onSelect }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const templates = useMemo(() => open ? TEMPLATES.map(template => {
+    const info = getTemplateInfo(template.id, locale, template);
+    const style = `${getSkeletonInfo(template.skeletonId, locale).name} · ${getPaletteLabel(template.paletteId, locale)}`;
+    const search = `${info.name} ${info.description} ${style} ${template.structure}`.toLocaleLowerCase(locale);
+    return { template, info, style, search, doc: template.create() };
+  }) : [], [open, locale]);
+  const matches = templates.filter(item => item.search.includes(query.trim().toLocaleLowerCase(locale)));
 
   useEffect(() => {
     const node = dialog.current;
@@ -22,6 +31,7 @@ export function TemplatePickerDialog({ open, theme, onClose, onSelect }: {
     if (open) {
       setError("");
       setBusyId(null);
+      setQuery("");
       if (!node.open) node.showModal();
     } else if (node.open) {
       node.close();
@@ -34,8 +44,8 @@ export function TemplatePickerDialog({ open, theme, onClose, onSelect }: {
     setError("");
     try {
       const doc = template.create();
-      dialog.current?.close();
       await onSelect(doc);
+      dialog.current?.close();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t.home.createError);
     } finally {
@@ -61,46 +71,39 @@ export function TemplatePickerDialog({ open, theme, onClose, onSelect }: {
               type="button"
               className="lm-icon-button-sm"
               aria-label={t.common.close}
+              disabled={busyId !== null}
               onClick={() => dialog.current?.close()}
             >
               <X size={15} />
             </button>
           </div>
-          <p className="lm-modal-description">{t.home.templatePickerDesc}</p>
+          <div className="lm-template-picker-tools">
+            <p className="lm-modal-description">{t.home.templatePickerDesc}</p>
+            <label>
+              <Search size={15} aria-hidden="true" />
+              <input type="search" value={query} aria-label={`${t.workspace.navSearch} · ${t.home.templates}`}
+                placeholder={t.workspace.navSearch} onChange={event => setQuery(event.target.value)} />
+              <span aria-live="polite">{matches.length} / {templates.length}</span>
+            </label>
+          </div>
           {error && <p className="lm-form-error" role="alert">{error}</p>}
-          <div className="lm-template-picker-grid" role="list">
-            {TEMPLATES.map((tpl) => {
-              const info = getTemplateInfo(tpl.id, locale, { name: tpl.name, description: tpl.description });
-              const palette = getThemePalette(
-                { paletteId: tpl.paletteId, skeletonId: tpl.skeletonId, handdrawn: false, rainbowBranches: true },
-                theme,
-              );
-              const swatches = [palette.rootFill, ...palette.branches.slice(0, 3)].map(hex8ToCss);
-              return (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  role="listitem"
-                  className="lm-template-picker-card"
-                  disabled={busyId !== null}
-                  onClick={() => void handleSelect(tpl)}
-                >
-                  <div className="lm-template-picker-head">
-                    <span className="lm-template-picker-badge">
-                      <LayoutGrid size={11} aria-hidden="true" />
-                      {tpl.structure}
-                    </span>
-                    <span className="lm-template-swatches" aria-hidden="true">
-                      {swatches.map((color, idx) => (
-                        <span key={idx} className="lm-template-swatch" style={{ backgroundColor: color }} />
-                      ))}
-                    </span>
-                  </div>
-                  <strong>{info.name}</strong>
-                  <p>{info.description}</p>
+          {!matches.length && <p className="lm-modal-description" role="status">{t.mapList.emptyFilteredDesc}</p>}
+          <div className="lm-template-picker-grid" role="list" aria-busy={busyId !== null}>
+            {matches.map(({ template, info, style, doc }) => (
+              <div key={template.id} role="listitem">
+                <button type="button" className="lm-template-picker-card" disabled={busyId !== null}
+                  onClick={() => void handleSelect(template)}>
+                  <span className="lm-template-preview" aria-hidden="true">
+                    <MapThumbnail doc={doc} appearance={theme} cacheKey={`builtin:${locale}:${template.id}`} />
+                  </span>
+                  <span className="lm-template-details">
+                    <strong>{info.name}</strong>
+                    <span className="lm-template-description">{info.description}</span>
+                    <span className="lm-template-style">{style}</span>
+                  </span>
                 </button>
-              );
-            })}
+              </div>
+            ))}
           </div>
         </div>
       )}

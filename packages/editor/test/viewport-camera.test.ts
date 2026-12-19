@@ -15,6 +15,15 @@ import {
 } from "../src/canvas/viewport-camera.js";
 
 describe("viewport camera gestures", () => {
+  it("fits a wide illustrated map on a narrow screen without overriding an explicit scale floor", () => {
+    const bounds = { x: -820, y: -225, width: 1640, height: 450 };
+    const fitted = computeFitCameraForBounds(bounds, 320, 520);
+    expect(fitted.scale).toBeGreaterThanOrEqual(MIN_CAMERA_SCALE);
+    expect(fitted.x + bounds.x * fitted.scale).toBeGreaterThan(0);
+    expect(fitted.x + (bounds.x + bounds.width) * fitted.scale).toBeLessThan(320);
+    expect(computeFitCameraForBounds(bounds, 320, 520, { minScale: 0.35 }).scale).toBe(0.35);
+  });
+
   it("pans on unmodified two-finger trackpad scroll / wheel without changing scale", () => {
     const cam = { x: 100, y: 200, scale: 1.25 };
     const next = applyWheelGesture(

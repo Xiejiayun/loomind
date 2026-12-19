@@ -1,4 +1,5 @@
 import {
+  applyThemePatch,
   findTopicLocation,
   createTopicEvidenceBinding,
   getTopicEvidenceHashes,
@@ -135,7 +136,7 @@ function proposalSnapshot(doc: MindmapDocument, sheetId: string, op: AiSafeComma
       boundaries: relevantBoundaries(sheet, topicId),
     }; break;
     case "setStyle": {
-      const effectiveTheme = { ...doc.theme, ...sheet.theme };
+      const effectiveTheme = applyThemePatch(doc.theme, sheet.theme);
       fields = {
         ...(op.structure ? { structure: sheet.structure, direction: sheet.direction } : {}),
         ...(op.paletteId ? { paletteId: effectiveTheme.paletteId } : {}),

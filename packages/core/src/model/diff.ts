@@ -132,6 +132,8 @@ function diffTopicFields(before: MindmapTopic, after: MindmapTopic, wasMoved: bo
     before.structure !== after.structure ||
     before.direction !== after.direction ||
     before.stickerId !== after.stickerId ||
+    before.illustrationId !== after.illustrationId ||
+    before.illustrationHint !== after.illustrationHint ||
     canonicalJson(before.style ?? null) !== canonicalJson(after.style ?? null)
   ) {
     fields.push("style");

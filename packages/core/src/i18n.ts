@@ -318,6 +318,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "日落珊瑚",
     blueprint: "蓝图工程",
     "apricot-paper": "杏色暖纸",
+    "alpine-mist": "山岚青",
+    "deep-space": "深空蓝",
+    "cobalt-pop": "钴蓝撞色",
   },
   "zh-TW": {
     workspace: "工作區",
@@ -332,6 +335,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "日落珊瑚",
     blueprint: "藍圖工程",
     "apricot-paper": "杏色暖紙",
+    "alpine-mist": "山嵐青",
+    "deep-space": "深空藍",
+    "cobalt-pop": "鈷藍撞色",
   },
   en: {
     workspace: "Workspace",
@@ -346,6 +352,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "Sunset Coral",
     blueprint: "Blueprint",
     "apricot-paper": "Apricot Paper",
+    "alpine-mist": "Alpine Mist",
+    "deep-space": "Deep Space",
+    "cobalt-pop": "Cobalt Pop",
   },
   ja: {
     workspace: "ワークスペース",
@@ -360,6 +369,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "サンセットコーラル",
     blueprint: "ブループリント",
     "apricot-paper": "アプリコット紙",
+    "alpine-mist": "山の霞",
+    "deep-space": "深宇宙",
+    "cobalt-pop": "コバルトポップ",
   },
   ko: {
     workspace: "워크스페이스",
@@ -374,6 +386,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "선셋 코랄",
     blueprint: "블루프린트",
     "apricot-paper": "살구색 종이",
+    "alpine-mist": "산안개",
+    "deep-space": "깊은 우주",
+    "cobalt-pop": "코발트 팝",
   },
   es: {
     workspace: "Espacio de trabajo",
@@ -388,6 +403,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "Coral atardecer",
     blueprint: "Plano técnico",
     "apricot-paper": "Papel albaricoque",
+    "alpine-mist": "Niebla alpina",
+    "deep-space": "Espacio profundo",
+    "cobalt-pop": "Cobalto pop",
   },
   fr: {
     workspace: "Espace de travail",
@@ -402,6 +420,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "Corail crépuscule",
     blueprint: "Plan bleu",
     "apricot-paper": "Papier abricot",
+    "alpine-mist": "Brume alpine",
+    "deep-space": "Espace profond",
+    "cobalt-pop": "Cobalt pop",
   },
   de: {
     workspace: "Arbeitsbereich",
@@ -416,6 +437,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "Abendrot-Koralle",
     blueprint: "Blaupause",
     "apricot-paper": "Aprikosenpapier",
+    "alpine-mist": "Alpennebel",
+    "deep-space": "Tiefes All",
+    "cobalt-pop": "Kobaltblau",
   },
   pt: {
     workspace: "Espaço de trabalho",
@@ -430,6 +454,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "Coral entardecer",
     blueprint: "Projeto técnico",
     "apricot-paper": "Papel damasco",
+    "alpine-mist": "Névoa alpina",
+    "deep-space": "Espaço profundo",
+    "cobalt-pop": "Cobalto pop",
   },
   ru: {
     workspace: "Рабочее пространство",
@@ -444,6 +471,9 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
     "sunset-coral": "Закатный коралл",
     blueprint: "Чертёж",
     "apricot-paper": "Абрикосовая бумага",
+    "alpine-mist": "Горный туман",
+    "deep-space": "Глубокий космос",
+    "cobalt-pop": "Яркий кобальт",
   },
 };
 
@@ -453,9 +483,10 @@ export function getPaletteLabel(id: PaletteId, locale: Locale = currentLocale): 
 
 const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; description: string }>> = {
   zh: {
+    "block-print": { name: "版画海报", description: "大字标题、实色标块与硬朗直角连线" },
     "illustrated-journal": {
       name: "插画手账",
-      description: "无框标题、轻盈曲线和随分支变化的双色标签",
+      description: "按节点标题自动配图，也可以在插画库里手动挑选",
     },
     "xmind-organic": {
       name: "有机导图",
@@ -479,9 +510,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   "zh-TW": {
+    "block-print": { name: "版畫海報", description: "大字標題、實色色塊與俐落直角連線" },
     "illustrated-journal": {
       name: "插畫手帳",
-      description: "無框標題、輕盈曲線和隨分支變化的雙色標籤",
+      description: "依節點標題自動配圖，也可以在插畫庫裡自行挑選",
     },
     "xmind-organic": {
       name: "有機導圖",
@@ -505,9 +537,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   en: {
+    "block-print": { name: "Block Print", description: "Bold headlines, solid color blocks and angular lines" },
     "illustrated-journal": {
       name: "Illustrated Journal",
-      description: "Open headings, fine curves and two shades of each branch color",
+      description: "Art matches each topic title. Pick a different illustration anytime.",
     },
     "xmind-organic": {
       name: "Organic Map",
@@ -531,9 +564,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   ja: {
+    "block-print": { name: "版画ポスター", description: "太い見出し、鮮やかな色面と直角の線" },
     "illustrated-journal": {
       name: "イラスト手帳",
-      description: "枠なしの見出し、繊細な曲線、枝ごとに濃淡をつけたラベル",
+      description: "トピック名に合わせて自動で選択。好きなイラストにも変更できます。",
     },
     "xmind-organic": {
       name: "オーガニックマップ",
@@ -557,9 +591,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   ko: {
+    "block-print": { name: "판화 포스터", description: "굵은 제목, 선명한 색상 블록과 직각 연결선" },
     "illustrated-journal": {
       name: "그림 일기",
-      description: "테두리 없는 제목, 가는 곡선과 가지마다 두 가지 농도의 라벨",
+      description: "주제 제목에 맞는 그림을 자동으로 고르거나 직접 선택하세요.",
     },
     "xmind-organic": {
       name: "오가닉 맵",
@@ -583,9 +618,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   es: {
+    "block-print": { name: "Grabado", description: "Titulares en negrita, bloques de color y líneas en ángulo" },
     "illustrated-journal": {
       name: "Diario ilustrado",
-      description: "Títulos sin marco, curvas finas y dos tonos por rama",
+      description: "Ilustraciones según el título de cada tema. También puedes elegirlas.",
     },
     "xmind-organic": {
       name: "Mapa orgánico",
@@ -609,9 +645,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   fr: {
+    "block-print": { name: "Gravure", description: "Titres gras, aplats de couleur et lignes angulaires" },
     "illustrated-journal": {
       name: "Carnet illustré",
-      description: "Titres sans cadre, courbes fines et deux nuances par branche",
+      description: "Les illustrations suivent les titres. Vous pouvez aussi les choisir.",
     },
     "xmind-organic": {
       name: "Carte organique",
@@ -635,9 +672,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   de: {
+    "block-print": { name: "Blockdruck", description: "Fette Titel, kräftige Farbflächen und eckige Linien" },
     "illustrated-journal": {
       name: "Illustratives Journal",
-      description: "Freie Überschriften, feine Kurven und zwei Farbtöne pro Zweig",
+      description: "Bilder passend zum Thema oder selbst aus der Galerie gewählt.",
     },
     "xmind-organic": {
       name: "Organische Map",
@@ -661,9 +699,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   pt: {
+    "block-print": { name: "Gravura", description: "Títulos em negrito, blocos de cor e linhas angulares" },
     "illustrated-journal": {
       name: "Diário ilustrado",
-      description: "Títulos sem moldura, curvas finas e dois tons por ramo",
+      description: "As ilustrações seguem os títulos. Você também pode escolhê-las.",
     },
     "xmind-organic": {
       name: "Mapa orgânico",
@@ -687,9 +726,10 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
     },
   },
   ru: {
+    "block-print": { name: "Гравюра", description: "Жирные заголовки, цветные блоки и ломаные линии" },
     "illustrated-journal": {
       name: "Дневник с рисунками",
-      description: "Заголовки без рамок, тонкие линии и два оттенка для каждой ветви",
+      description: "Подбор иллюстраций по названию темы или вручную.",
     },
     "xmind-organic": {
       name: "Органическая карта",
@@ -723,6 +763,9 @@ export function getSkeletonInfo(
 
 const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: string }>> = {
   zh: {
+    "trail-notes": { name: "周末山野手记", description: "从湖边营地到林间小径，记下路线、鸟鸣和植物速写。" },
+    "night-sky": { name: "一夜观星笔记", description: "画下月相、追踪移动的光点，留一张自己的星图。" },
+    "poster-workshop": { name: "街区海报工作坊", description: "为露天电影设计海报，从标题草图到张贴后的反馈。" },
     "year-journal": {
       name: "我的年度手账",
       description: "用六幅小插画，记录这一年的日常和愿望",
@@ -785,6 +828,9 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   "zh-TW": {
+    "trail-notes": { name: "週末山野手記", description: "從湖邊營地到林間小徑，記下路線、鳥鳴和植物速寫。" },
+    "night-sky": { name: "一夜觀星筆記", description: "畫下月相、追蹤移動的光點，留一張自己的星圖。" },
+    "poster-workshop": { name: "街區海報工作坊", description: "為露天電影設計海報，從標題草圖到張貼後的回饋。" },
     "year-journal": {
       name: "我的年度手帳",
       description: "用六幅小插畫，記錄這一年的日常和願望",
@@ -847,6 +893,9 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   en: {
+    "trail-notes": { name: "Weekend Field Notes", description: "Trace a lakeside walk, sketch a leaf and note the birds you heard." },
+    "night-sky": { name: "A Night of Stargazing", description: "Sketch the Moon, track moving lights and draw your own star chart." },
+    "poster-workshop": { name: "Neighborhood Poster Workshop", description: "Plan a poster for an outdoor film, from first headline to street feedback." },
     "year-journal": {
       name: "My Year in Moments",
       description: "Capture everyday memories and wishes in six illustrated branches",
@@ -909,6 +958,9 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   ja: {
+    "trail-notes": { name: "週末の自然手帳", description: "湖畔から森へ。歩いた道や鳥の声、葉のスケッチを残そう。" },
+    "night-sky": { name: "星空の観察ノート", description: "月の形や動く光を記録して、自分だけの星図を描こう。" },
+    "poster-workshop": { name: "街のポスター工房", description: "野外上映会のポスターを、見出しの案から掲示後の反応まで計画。" },
     "year-journal": {
       name: "一年の手帳",
       description: "6つのイラストとともに、日々の思い出と願いを記録",
@@ -971,6 +1023,9 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   ko: {
+    "trail-notes": { name: "주말 자연 수첩", description: "호숫가 산책로와 새소리를 기록하고 나뭇잎을 그려 보세요." },
+    "night-sky": { name: "밤하늘 관찰 일지", description: "달과 움직이는 빛을 살펴보고 나만의 별 지도를 그려 보세요." },
+    "poster-workshop": { name: "동네 포스터 공방", description: "야외 영화 포스터의 제목부터 게시 후 반응까지 계획해 보세요." },
     "year-journal": {
       name: "나의 한 해",
       description: "여섯 가지 그림으로 일상의 추억과 소망을 기록하세요",
@@ -1033,6 +1088,9 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   es: {
+    "trail-notes": { name: "Diario de campo", description: "Traza el paseo junto al lago, dibuja una hoja y anota los cantos de aves." },
+    "night-sky": { name: "Una noche de estrellas", description: "Dibuja la Luna, sigue las luces en movimiento y crea tu propio mapa estelar." },
+    "poster-workshop": { name: "Taller de carteles del barrio", description: "Crea un cartel para el cine al aire libre, del primer título a las reacciones del público." },
     "year-journal": {
       name: "Mi año en recuerdos",
       description: "Recoge recuerdos cotidianos y deseos en seis ramas ilustradas",
@@ -1095,6 +1153,9 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   fr: {
+    "trail-notes": { name: "Carnet de randonnée", description: "Tracez le sentier du lac, dessinez une feuille et notez les chants d’oiseaux." },
+    "night-sky": { name: "Une nuit à la belle étoile", description: "Dessinez la Lune, suivez les points lumineux et créez votre carte du ciel." },
+    "poster-workshop": { name: "Atelier d’affiches du quartier", description: "Créez une affiche de cinéma en plein air, du titre aux réactions du public." },
     "year-journal": {
       name: "Mon année en souvenirs",
       description: "Gardez une trace de vos souvenirs et de vos souhaits sur six branches illustrées",
@@ -1157,6 +1218,9 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   de: {
+    "trail-notes": { name: "Mein Naturtagebuch", description: "Halte den Weg am See, eine Blattskizze und die Vogelstimmen fest." },
+    "night-sky": { name: "Eine Nacht unter Sternen", description: "Skizziere den Mond, verfolge Lichtpunkte und zeichne deine eigene Sternkarte." },
+    "poster-workshop": { name: "Plakatwerkstatt im Viertel", description: "Gestalte ein Plakat fürs Freiluftkino, vom ersten Titel bis zum Feedback vor Ort." },
     "year-journal": {
       name: "Mein Jahresjournal",
       description: "Sechs illustrierte Zweige für Erinnerungen und Wünsche",
@@ -1219,6 +1283,9 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   pt: {
+    "trail-notes": { name: "Caderno de campo", description: "Trace a trilha do lago, desenhe uma folha e anote o canto dos pássaros." },
+    "night-sky": { name: "Uma noite de estrelas", description: "Desenhe a Lua, siga as luzes em movimento e crie sua carta celeste." },
+    "poster-workshop": { name: "Oficina de cartazes do bairro", description: "Planeje um cartaz de cinema ao ar livre, do título à reação do público." },
     "year-journal": {
       name: "Meu ano em momentos",
       description: "Registre lembranças do cotidiano e desejos em seis ramos ilustrados",
@@ -1281,6 +1348,9 @@ const TEMPLATE_INFO: Record<Locale, Record<string, { name: string; description: 
     },
   },
   ru: {
+    "trail-notes": { name: "Полевой дневник", description: "Наметьте маршрут у озера, зарисуйте лист и запишите пение птиц." },
+    "night-sky": { name: "Ночь под звёздами", description: "Зарисуйте Луну, проследите за огнями и составьте свою карту неба." },
+    "poster-workshop": { name: "Мастерская афиш", description: "Создайте афишу для уличного кино: от первого заголовка до откликов зрителей." },
     "year-journal": {
       name: "Мой год в дневнике",
       description: "Сохраните воспоминания и мечты на шести ветвях с иллюстрациями",

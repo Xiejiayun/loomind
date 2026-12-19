@@ -1,3 +1,4 @@
+import { artworkNotices } from "../generated/illustrations/art.js";
 import { LayoutEngine } from "../layout/engine.js";
 import { EDGE_LABEL_LINE_HEIGHT, measureEdgeLabel } from "../layout/edge-label.js";
 import { HeadlessTextMeasurer, type TextMeasurer } from "../layout/measurer.js";
@@ -9,6 +10,7 @@ import {
 import { buildTopicShapePath } from "../layout/svg-paths.js";
 import type { MindmapLayoutResult } from "../layout/types.js";
 import {
+  applyThemePatch,
   richTextToPlainText,
   type MindmapDocument,
   type MindmapTopic,
@@ -16,6 +18,8 @@ import {
 import { collectAllTopics } from "../model/invariants.js";
 import { isSafeExternalAssetUrl, sanitizeSafeHref } from "../model/svg-safety.js";
 import { getThemePalette } from "../theme/palettes.js";
+import { getThemePaper } from "../theme/paper.js";
+import { isFluentIllustration } from "../theme/illustration-data.js";
 import { getThemeIllustration } from "../theme/illustrations.js";
 import { hex8ToCss } from "../theme/tokens.js";
 
@@ -216,6 +220,13 @@ function thumbnailImage(
   return { ref, pos: image.pos, width, height };
 }
 
+export function getSvgViewBox(bounds: MindmapLayoutResult["bounds"], padding = 48) {
+  return {
+    x: Math.floor(bounds.x - padding), y: Math.floor(bounds.y - padding),
+    width: Math.ceil(bounds.width + padding * 2), height: Math.ceil(bounds.height + padding * 2),
+  };
+}
+
 /**
  * Pure vector SVG serializer with ZERO <foreignObject>.
  * All text is emitted as native <text>/<tspan> elements so svg2pdf.js produces
@@ -244,17 +255,14 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
   const measurer = opts?.measurer ?? new HeadlessTextMeasurer();
   const layout = opts?.layout ?? new LayoutEngine(measurer).compute(doc, sheet.id, { appearance: opts?.appearance });
-  const theme = { ...doc.theme, ...sheet.theme };
+  const theme = applyThemePatch(doc.theme, sheet.theme);
   const palette = getThemePalette(theme, opts?.appearance);
   const topicMap = collectAllTopics(sheet);
   const imageRefs = new Map<string, string>();
   const illustrationRefs = new Map<string, string>();
+  let hasArtworkNotices = false;
 
-  const pad = opts?.padding ?? 48;
-  const vx = Math.floor(layout.bounds.x - pad);
-  const vy = Math.floor(layout.bounds.y - pad);
-  const vw = Math.ceil(layout.bounds.width + pad * 2);
-  const vh = Math.ceil(layout.bounds.height + pad * 2);
+  const { x: vx, y: vy, width: vw, height: vh } = getSvgViewBox(layout.bounds, opts?.padding);
   const minStroke = opts?.thumbnailSize ? 0.8 * Math.max(vw / Math.max(1, opts.thumbnailSize.width), vh / Math.max(1, opts.thumbnailSize.height)) : 0;
   const strokeWidth = (width: number) => width > 0 ? Math.max(width, minStroke) : 0;
 
@@ -265,6 +273,11 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
 
   if (!opts?.transparentBg) {
     lines.push(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${hex8ToCss(palette.canvasBg)}" />`);
+    const paper = getThemePaper(theme);
+    if (paper) {
+      lines.push(`<defs><pattern id="theme-paper" width="${paper.width}" height="${paper.height}" patternUnits="userSpaceOnUse">${paper.body}</pattern></defs>`);
+      lines.push(`<rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="url(#theme-paper)" />`);
+    }
   }
   if (Array.from(layout.nodes.values()).some((node) => node.fillPattern === "hachure")) {
     lines.push('<defs><pattern id="topic-hachure" width="13" height="13" patternUnits="userSpaceOnUse" patternTransform="rotate(40)"><path d="M 0 0 V 13" stroke="white" stroke-opacity="0.38" stroke-width="2"/></pattern></defs>');
@@ -508,7 +521,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       markersWidth +
       stickerWidth +
       trailingBadgesWidth;
-    const illustration = node.illustration ? getThemeIllustration(node.illustration) : undefined;
+    const illustration = node.illustration ? getThemeIllustration(node.illustration, node.depth === 0) : undefined;
     const topHeight = illustration ? illustration.height + 8 : image?.pos === "top" ? image.height + 8 : 0;
     const maxWidth = b.width - 2 * node.paddingX;
     const titleMeasureOpts = {
@@ -590,10 +603,15 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const rowX = b.x + (centered ? (b.width - title.width - sideWidth) / 2 : node.paddingX);
     const rowMidY = top + topHeight + rowHeight / 2;
     if (node.illustration && illustration) {
-      let ref = illustrationRefs.get(node.illustration);
+      const key = `${node.illustration}:${illustration.height}`;
+      let ref = illustrationRefs.get(key);
       if (!ref) {
+        if (!hasArtworkNotices && isFluentIllustration(node.illustration)) {
+          lines.push(`<metadata>${escapeXml(artworkNotices)}</metadata>`);
+          hasArtworkNotices = true;
+        }
         ref = `theme-art-${illustrationRefs.size}`;
-        illustrationRefs.set(node.illustration, ref);
+        illustrationRefs.set(key, ref);
         lines.push(`<defs><g id="${ref}">${illustration.body}</g></defs>`);
       }
       lines.push(`<use href="#${ref}" x="${b.x + (b.width - illustration.width) / 2}" y="${top}" />`);
