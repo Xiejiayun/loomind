@@ -45,6 +45,7 @@ import {
 } from "./api.js";
 import { clearLocalAiChatCache, markFreshLocalAiChatMap, seedLocalAiChatCache } from "./drafts/ai-chat.js";
 import { deleteCloud, listCloudPage, readCloud, writeCloud } from "./drafts/cloud.js";
+import { loadLoroAdapter } from "./drafts/loro-loader.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { ActivityFeedDialog, type ActivityFeedTarget } from "./ActivityFeedDialog.js";
 import { duplicateMindmap } from "./collab-api.js";
@@ -122,8 +123,10 @@ function importStagedTryOnce(owner: string): Promise<{ id: string; doc: MindmapD
   return inFlightTryImport;
 }
 
-const loadEditorWorkspace = () => import("./EditorWorkspace.js");
-const EditorWorkspace = lazyWithChunkRecovery(() => loadEditorWorkspace().then(({ EditorWorkspace }) => ({ default: EditorWorkspace })));
+const EditorWorkspace = lazyWithChunkRecovery(() => {
+  void loadLoroAdapter();
+  return import("./EditorWorkspace.js").then(({ EditorWorkspace }) => ({ default: EditorWorkspace }));
+});
 const DEFAULT_TEMPLATE_ID = "blank-organic";
 const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
@@ -760,21 +763,6 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
       return current.map((item) => item.id === id ? { ...item, title, updatedAt: new Date(now).toISOString() } : item);
     });
   }, []);
-
-  // Pre-warm editor bundle and streaming Loro WASM during idle time so opening a map is instant.
-  useEffect(() => {
-    if (loading || mapId) return;
-    const prefetch = () => {
-      void loadEditorWorkspace();
-      void import("@mindmap/core/loro");
-    };
-    if (typeof window.requestIdleCallback === "function") {
-      const handle = window.requestIdleCallback(prefetch, { timeout: 2500 });
-      return () => window.cancelIdleCallback(handle);
-    }
-    const timer = window.setTimeout(prefetch, 800);
-    return () => window.clearTimeout(timer);
-  }, [loading, mapId]);
 
   const consumeAiPrompt = useCallback(() => setPendingAiPayload(undefined), []);
 
