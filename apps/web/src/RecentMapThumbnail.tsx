@@ -23,7 +23,9 @@ function localPreview(owner: string, id: string, state: LoadedMapState): Preview
     cacheKey: thumbnailKey(owner, id, version) };
 }
 
-export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; map: MindmapSummary; appearance: UiTheme }) {
+export function RecentMapThumbnail({ owner, map, appearance, bootstrapPending }: {
+  owner: string; map: MindmapSummary; appearance: UiTheme; bootstrapPending: boolean;
+}) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
@@ -66,7 +68,7 @@ export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; 
       const cached = local?.draft.dirty ? null : local;
       if (access === "owner" && cached) {
         show(cached);
-        if (typeof revision === "number" && revision > 0 && cached.draft.revision === revision) {
+        if (bootstrapPending || (typeof revision === "number" && revision > 0 && cached.draft.revision === revision)) {
           return;
         }
       }
@@ -83,7 +85,7 @@ export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; 
       }
     })();
     return () => controller.abort();
-  }, [visible, owner, id, revision, updatedAt, localOnly, access, workspaceId, scope]);
+  }, [visible, owner, id, revision, updatedAt, localOnly, access, workspaceId, scope, bootstrapPending]);
 
   if (!visible) {
     return (

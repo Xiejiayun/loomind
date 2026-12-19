@@ -940,6 +940,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
 
           {pageGroup ? (
             <WorkspaceMapsView key={pageGroup.id} owner={owner} theme={theme} group={pageGroup} workspaces={workspaces}
+              bootstrapPending={!cloudHydrated}
               paging={{ busy: pageBusy || !cloudHydrated, refresh: () => void loadMapsPage(),
                 more: cloudPage?.nextCursor ? () => void loadMapsPage(cloudPage.nextCursor) : undefined }}
               pendingInvites={inboxInvites} onAcceptInvite={acceptDirectInvite} onDeclineInvite={declineDirectInvite}
@@ -966,6 +967,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
               viewAllPath={homeViewAllPath}
               workspaces={workspaces}
               recentMaps={recent}
+              bootstrapPending={!cloudHydrated}
               importingFile={importingFile}
               onCreate={createMap}
               onImportFile={triggerFileImport}
@@ -1157,13 +1159,14 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   </div>;
 }
 
-function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, workspaces, recentMaps, importingFile, onCreate, onImportFile, onOpenTemplates, onDeleteMap }: {
+function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, workspaces, recentMaps, bootstrapPending, importingFile, onCreate, onImportFile, onOpenTemplates, onDeleteMap }: {
   owner: string;
   theme: UiTheme;
   activeWorkspaceId: string | null;
   viewAllPath: string;
   workspaces: WorkspaceSummary[];
   recentMaps: MindmapSummary[];
+  bootstrapPending: boolean;
   importingFile: boolean;
   onCreate: (document: MindmapDocument, workspaceId: string | null, aiInput?: string | InitialAiPayload) => Promise<void>;
   onImportFile: (workspaceId: string | null) => void;
@@ -1447,7 +1450,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
             {recentMaps.map((map) => (
               <div key={map.id} className="lm-recent-card lm-library-card" role="listitem">
                 <div className="lm-recent-thumb">
-                  <RecentMapThumbnail owner={owner} map={map} appearance={theme}/>
+                  <RecentMapThumbnail owner={owner} map={map} appearance={theme} bootstrapPending={bootstrapPending}/>
                 </div>
                 {map.access === "owner" && (
                   <div className="lm-library-actions">
