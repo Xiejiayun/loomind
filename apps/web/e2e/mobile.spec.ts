@@ -56,7 +56,7 @@ test("phone panels stay below their toolbar and preserve a covered chat draft", 
   await expect(chat).toBeHidden();
   await page.getByRole("button", { name: "Theme studio", exact: true }).tap();
   const studio = page.getByRole("dialog", { name: "Theme studio" });
-  await studio.getByRole("button", { name: /Illustrated Journal/ }).tap();
+  await studio.getByRole("button", { name: /Soft Illustration/ }).tap();
   await studio.getByRole("button", { name: "Cancel", exact: true }).tap();
   await expect(studio).toBeHidden();
   await chatToggle.tap();
@@ -82,6 +82,8 @@ test("workspace names toggle inside the phone drawer and selecting a map closes 
   await composer.getByRole("button", { name: "Templates", exact: true }).tap();
   const picker = page.getByRole("dialog");
   await picker.getByRole("searchbox").fill("Illustrated Journal");
+  await expect(picker.getByText(/^Soft Illustration · /)).toHaveCount(3);
+  await picker.getByRole("searchbox").fill("Soft Illustration");
   await expect(picker.getByRole("button", { name: /A Night of Stargazing/ })).toBeVisible();
   await picker.getByRole("button", { name: "Close", exact: true }).tap();
   await expect(page.locator("#lm-home-prompt")).toHaveValue(draft);

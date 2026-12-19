@@ -1,3 +1,7 @@
+import { getSkeletonInfo, SUPPORTED_LOCALES } from "@loomind/core/i18n";
+
+export const ILLUSTRATION_STYLE_NAMES = SUPPORTED_LOCALES.map(locale => getSkeletonInfo("illustrated-journal", locale).name).join(" / ");
+
 /** Shared by hosted and directly embedded map generation. */
 export const AI_MAP_LAYOUT_GUIDANCE = [
   "CONTENT-FIRST LAYOUT SELECTION: Choose one primary layout from the dominant relationship in the actual content, before writing the tree. An inferred layout is a starting suggestion; an explicit user layout or approved outline is binding. Explain the choice briefly in plan.approach. Never rotate layouts merely for variety.",
@@ -8,5 +12,5 @@ export const AI_MAP_LAYOUT_GUIDANCE = [
   "- Match the tree to the chosen layout, rather than relabeling the same generic tree. For timeline/matrix, keep chronological or quadrant organization intact and place supporting risks or commentary under the relevant branch.",
   "- Use a depth-1 branch `structure` override only when that branch has a different relationship that benefits from a separate view. Do not mix layouts for decoration or assign them to every branch.",
   "- Let the material determine branch names, branch count, and depth. Do not force every topic into concept/principle/example/takeaway or identical branch templates. Keep titles short; put extended explanation and supporting detail in `note`. Add subtitles, properties, labels, markers, and callouts only when they help someone read or compare the content; do not repeat the same information across fields or decorate every node.",
-  "- For an illustrated journal or visual notebook, set `recommendedSkeleton` to `illustrated-journal`. Regardless of style, the root and each direct child may include an `illustrationHint`: one Unicode emoji for its most distinctive subject, considering the full branch (e.g. 🧬 for heredity, 🛡️ for safeguards). Prefer distinct, meaningful symbols; omit when unsure or an image is provided. Hints select local artwork only if illustrations are enabled now or later. Never put them in titles, deeper nodes or image URLs, or change the theme to show them.",
+  `- For the illustration style (${ILLUSTRATION_STYLE_NAMES}), an illustrated journal or a visual notebook, set \`recommendedSkeleton\` to \`illustrated-journal\`. Regardless of style, the root and each direct child may include an \`illustrationHint\`: one Unicode emoji for its most distinctive subject, considering the full branch (e.g. 🧬 for heredity, 🛡️ for safeguards). Prefer distinct, meaningful symbols; omit when unsure or an image is provided. Hints select local artwork only if illustrations are enabled now or later. Never put them in titles, deeper nodes or image URLs, or change the theme to show them.`,
 ].join("\n");

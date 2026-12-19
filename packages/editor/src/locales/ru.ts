@@ -126,7 +126,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     spacingSpacious: "Просторно",
     themePresets: "Готовые темы",
     studio: {
-      artwork: "Рисунки", artTopic: "Тема для иллюстрации", autoArt: "Авто", noArt: "Без рисунка", enableArt: "Включить дневник, сохранив текущие цвета",
+      artwork: "Рисунки", artTopic: "Тема для иллюстрации", autoArt: "Авто", noArt: "Без рисунка", enableArt: (name) => `Включить «${name}», сохранив текущие цвета`,
       changeArt: "Сменить иллюстрацию", defaultArt: "Стандартный декор",
       occupied: "Сначала отображается картинка или стикер этой темы.", previousTopic: "Предыдущая тема", nextTopic: "Следующая тема",
       searchArt: "Поиск рисунков", artCategory: "Категория рисунков", moreArt: "Показать ещё",

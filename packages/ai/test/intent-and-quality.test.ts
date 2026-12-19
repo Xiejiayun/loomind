@@ -241,7 +241,7 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
       yield { event: "done" as const, data: { summary: "Done", appliedCount: 6 } };
     });
     await streamGenerateMindmap({
-      adapter, sheetId: "s1", prompt: "世代相传，插画手账", transport: { stream }, tier: "pro", locale: "zh",
+      adapter, sheetId: "s1", prompt: "世代相传，轻彩插画", transport: { stream }, tier: "pro", locale: "zh",
     });
     expect(stream).toHaveBeenCalledTimes(1);
     const result = adapter.getDocument();
