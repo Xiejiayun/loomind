@@ -1,5 +1,5 @@
-import { chromium, expect, webkit } from "@playwright/test";
-import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
+import { expect } from "@playwright/test";
+import { cloudBrowser, parseRequestJson, test, withPeerBrowser } from "./cloud-worker.js";
 import { confirmImport, openFileDialog } from "./fixtures.js";
 import { chartBackup } from "./pitch-chart-helpers.js";
 import { readBinarySynced, verifySyncedBinaryPersistence } from "./pitch-persistence-helpers.js";
@@ -30,8 +30,7 @@ test("real paired clients retain a stale complete-content draft after remote edi
   await author.getByRole("button", { name: "Share", exact: true }).click(); const sharing = author.getByRole("dialog", { name: "Share Mind Map", exact: true });
   await sharing.getByRole("button", { name: /^Can edit/i }).click(); await sharing.getByRole("button", { name: "Create Invite Link", exact: true }).click();
   const invite = await sharing.locator("#lm-share-url").inputValue(); await sharing.getByRole("button", { name: "Close", exact: true }).click();
-  const otherBrowser = await (browserName === "chromium" ? webkit : chromium).launch();
-  try {
+  await withPeerBrowser(browserName, async (otherBrowser) => {
     const reviewerContext = await otherBrowser.newContext(desktop); watchPitchPageErrors(reviewerContext, testInfo);
     const reviewer = await cloud.openPage(reviewerContext, "pitch-reviewer");
     await reviewer.goto(invite); await reviewer.getByRole("button", { name: "Accept invite", exact: true }).click();
@@ -65,5 +64,5 @@ test("real paired clients retain a stale complete-content draft after remote edi
     const saved = await sourceBackup(reviewer, testInfo, "live-delete-rejected"); expect(saved.sheets[0].pitchDeck!.slides).toEqual(expected);
     await verifySyncedBinaryPersistence(reviewer, testInfo, "live-final-binary", saved);
     expect(saved.sheets[0].rootTopic).toEqual(before.sheets[0].rootTopic); expect(saved.assets).toEqual(before.assets);
-  } finally { await otherBrowser.close(); }
+  });
 });

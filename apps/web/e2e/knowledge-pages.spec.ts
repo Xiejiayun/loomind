@@ -1,21 +1,10 @@
-import { expect, type Page } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { cloudBrowser, test } from "./cloud-worker.js";
-import { documentFromTopic } from "../src/outline.js";
-import { useLocalFixtures } from "./fixtures.js";
-
-async function library(page: Page) {
-  const map = { id: crypto.randomUUID(), title: "Source index", revision: 1, updatedAt: "2026-01-01", access: "owner", workspaceId: null };
-  await useLocalFixtures(page, true);
-  await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({
-    json: { maps: [map], workspaces: [], order: [], inboxInvites: [] },
-  }));
-  await page.route(`**/api/mindmaps/${map.id}`, (route) => route.fulfill({ json: { revision: 1, document: documentFromTopic(map.title) } }));
-  return map;
-}
+import { useEditableMapFixture } from "./editable-map-fixture.js";
 
 test("short queries offer older windows on zero hits and retry only the failed page", async ({ page }) => {
-  const map = await library(page);
+  const map = await useEditableMapFixture(page, "Source index");
   const cursor = "older+~/:=&";
   const hit = { mapId: map.id, mapTitle: map.title, title: "测试尾部", sheetId: "sheet", topicId: "topic", snippet: "" };
   const coverage = { scope: "recent", mapsPerRequest: 60, topicsPerMap: 500 };
@@ -50,7 +39,7 @@ test("short queries offer older windows on zero hits and retry only the failed p
 });
 
 test("a new query invalidates both the previous hits and a late page", async ({ page }) => {
-  const map = await library(page);
+  const map = await useEditableMapFixture(page, "Source index");
   let release!: () => void;
   const hold = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/knowledge/search?*", async (route) => {
@@ -84,7 +73,7 @@ test("a new query invalidates both the previous hits and a late page", async ({ 
 
 test("backlinks expose the index bound and load a distinct second target of the same source topic", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  const map = await library(page);
+  const map = await useEditableMapFixture(page, "Source index");
   const sourceMapId = crypto.randomUUID();
   const first = { sourceMapId, sourceMapTitle: "Other map", sourceSheetId: "sheet", sourceTopicId: "source", sourceTitle: "First reference", targetTopicId: "one" };
   const second = { ...first, sourceTitle: "Other reference", targetTopicId: "two" };
@@ -95,7 +84,7 @@ test("backlinks expose the index bound and load a distinct second target of the 
     expect(cursor).toBe("older");
     return route.fulfill({ json: { coverage, backlinks: [first, second] } });
   });
-  await page.goto(`/app/mindmaps/${map.id}`);
+  await map.open();
   const toggle = page.getByRole("button", { name: "Backlinks", exact: true });
   await expect(toggle).toContainText("1+");
   await toggle.click();

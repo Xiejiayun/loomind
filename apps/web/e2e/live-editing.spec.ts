@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core/model";
-import { chromium, expect, webkit, type Page, type Response } from "@playwright/test";
-import { cloudBrowser, parseRequestJson, test as cloudTest } from "./cloud-worker.js";
+import { expect, type Page, type Response } from "@playwright/test";
+import { cloudBrowser, parseRequestJson, test as cloudTest, withPeerBrowser } from "./cloud-worker.js";
 
 const test = cloudTest.extend<{ team: { author: Page; reviewer: Page; mapApi: string; reopen(): Promise<Page> } }>({
   team: async ({ browserName, context, cloud }, use) => {
@@ -22,8 +22,7 @@ const test = cloudTest.extend<{ team: { author: Page; reviewer: Page; mapApi: st
     const invite = await sharing.locator("#lm-share-url").inputValue();
     await sharing.getByRole("button", { name: "Close" }).click();
 
-    const otherBrowser = await (browserName === "chromium" ? webkit : chromium).launch();
-    try {
+    await withPeerBrowser(browserName, async (otherBrowser) => {
       const reviewer = await cloud.openPage(await otherBrowser.newContext(cloudBrowser), "reviewer");
       await reviewer.goto(invite);
       await reviewer.getByRole("button", { name: "Accept invite" }).click();
@@ -33,7 +32,7 @@ const test = cloudTest.extend<{ team: { author: Page; reviewer: Page; mapApi: st
         await fresh.goto(mapUrl);
         return fresh;
       } });
-    } finally { await otherBrowser.close(); }
+    });
   },
 });
 
