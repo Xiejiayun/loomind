@@ -98,23 +98,18 @@ let inFlightTryImport: Promise<{ id: string; doc: MindmapDocument } | null> | nu
 function importStagedTryOnce(owner: string): Promise<{ id: string; doc: MindmapDocument } | null> {
   if (inFlightTryImport) return inFlightTryImport;
   inFlightTryImport = (async () => {
-    const { clearStagedTryImport, readStagedTryChat, readStagedTryDocument } = await import("./try-handoff.js");
-    const importedDoc = readStagedTryDocument();
-    const importedChat = importedDoc ? readStagedTryChat() : null;
-    if (!importedDoc) {
+    const { clearStagedTryImport, readStagedTryImport } = await import("./try-handoff.js");
+    const staged = readStagedTryImport();
+    if (!staged) {
       clearStagedTryImport();
       return null;
     }
+    const { document: importedDoc, chat: importedChat } = staged;
     const id = await createLocalMap(owner, importedDoc, null);
     if (importedChat?.length) {
       seedLocalAiChatCache(owner, id, importedChat);
     }
-    clearStagedTryImport();
-    try {
-      localStorage.removeItem("loomind:sandbox-draft:v1");
-    } catch {
-      // Ignore storage access errors
-    }
+    clearStagedTryImport(importedDoc);
     return { id, doc: importedDoc };
   })().finally(() => {
     inFlightTryImport = null;

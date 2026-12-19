@@ -8,7 +8,7 @@ import worker from "../worker/auth.js";
 import { verifyStripeWebhookSignature } from "../worker/billing.js";
 import { SESSION_TTL_SECONDS } from "../src/auth/shared.js";
 import { OWNER_HEADER } from "../src/drafts/shared.js";
-import { clearStagedTryImport, readStagedTryChat, readStagedTryDocument, stageTryDocument } from "../src/try-handoff.js";
+import { clearStagedTryImport, readStagedTryImport, stageTryDocument } from "../src/try-handoff.js";
 
 const origin = "https://phase3-commercial.test";
 const sessionSecret = "test-only-phase3-commercial-secret-32-bytes";
@@ -109,13 +109,18 @@ describe("Phase 3 PLG, Monetization, HTTP MCP & Compliance", () => {
     const ok = stageTryDocument(doc, [{ id: "m1", role: "user", content: "Expand market entry" }]);
     expect(ok).toBe(true);
 
-    const restoredDoc = readStagedTryDocument();
-    expect(restoredDoc?.sheets[0].title).toBe("Sandbox Strategy");
-    expect(readStagedTryChat()).toEqual([{ id: "m1", role: "user", content: "Expand market entry" }]);
+    expect(store.size).toBe(1);
+    const restored = readStagedTryImport();
+    expect(restored?.document.sheets[0].title).toBe("Sandbox Strategy");
+    expect(restored?.chat).toEqual([{ id: "m1", role: "user", content: "Expand market entry" }]);
+
+    store.set("loomind:try-chat-import:v1", JSON.stringify([{ id: "stale", role: "user", content: "Old chat" }]));
+    expect(stageTryDocument(doc)).toBe(true);
+    expect(readStagedTryImport()?.chat).toBeNull();
 
     clearStagedTryImport();
-    expect(readStagedTryDocument()).toBeNull();
-    expect(readStagedTryChat()).toBeNull();
+    expect(readStagedTryImport()).toBeNull();
+    expect(store.size).toBe(0);
   });
 
   it("delivers Resend transactional emails on direct share invites and falls back cleanly when unconfigured", async () => {
