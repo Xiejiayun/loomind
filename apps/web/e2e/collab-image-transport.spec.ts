@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { chromium, expect, webkit, type Page } from "@playwright/test";
 import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
+import { createEditorInviteLink } from "./fixtures.js";
 
 test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
 
@@ -29,7 +30,7 @@ test("an invited editor pulls the exact large image delta from D1 and can reopen
   test.setTimeout(75_000);
   const author = await cloud.openPage(context, "author");
   await author.goto(`${cloud.origin}/app`);
-  await author.locator("#lm-home-prompt").fill("Review\n- Evidence");
+  await author.locator("#lm-home-prompt").fill("Review\n  - Evidence");
   const created = author.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()));
   await author.getByRole("button", { name: "Create from Outline" }).click();
   expect((await created).status()).toBe(200);
@@ -37,12 +38,7 @@ test("an invited editor pulls the exact large image delta from D1 and can reopen
   await expect(topic(author)).toBeVisible();
   const mapUrl = author.url();
   const mapApi = `${cloud.origin}/api/mindmaps/${mapUrl.split("/").at(-1)}`;
-  await author.getByRole("button", { name: "Share", exact: true }).click();
-  const sharing = author.getByRole("dialog", { name: "Share Mind Map" });
-  await sharing.getByRole("button", { name: /^Can edit/i }).click();
-  await sharing.getByRole("button", { name: "Create Invite Link" }).click();
-  const invite = await sharing.locator("#lm-share-url").inputValue();
-  await sharing.getByRole("button", { name: "Close" }).click();
+  const invite = await createEditorInviteLink(author);
 
   const otherBrowser = await (browserName === "chromium" ? webkit : chromium).launch();
   try {
