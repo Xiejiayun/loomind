@@ -180,6 +180,16 @@ async function openCopilot(page: Page) {
   return presenter;
 }
 
+async function returnToStudio(page: Page, presenter: Page) {
+  const back = presenter.getByRole("button", { name: "Back to Studio", exact: true });
+  await expect(back).toBeVisible();
+  await expect(action(page, "meeting")).toBeHidden();
+  const closed = presenter.waitForEvent("close", { timeout: 5_000 });
+  await Promise.race([closed, back.click()]);
+  await closed;
+  await expect(action(page, "meeting")).toBeVisible();
+}
+
 test("isolates speaker notes, pacing, Q&A and live objections from the audience while driving the deck", async ({ page }) => {
   await openLivePitch(page);
   await page.getByRole("button", { name: "Present", exact: true }).first().click();
@@ -200,8 +210,7 @@ test("isolates speaker notes, pacing, Q&A and live objections from the audience 
   await expect(action(page, "copilot")).toBeVisible();
   const reopened = await openCopilot(page);
   await expect(reopened.getByText("Discuss pricing privately")).toBeVisible();
-  await reopened.getByRole("button", { name: "Back to Studio" }).click();
-  await expect.poll(() => reopened.isClosed()).toBe(true);
+  await returnToStudio(page, reopened);
   await expect(action(page, "director")).toBeVisible();
   await expect(stage(page)).toContainText("Pilot results");
 });
@@ -216,8 +225,7 @@ test("reviews only selected records, persists actionable decisions, and starts t
   await presenter.getByRole("combobox").selectOption("decision");
   await presenter.getByRole("textbox", { name: "Decision" }).fill("Run the pilot");
   await presenter.getByRole("button", { name: "Record", exact: true }).click();
-  await presenter.getByRole("button", { name: "Back to Studio" }).click();
-  await expect(action(page, "meeting")).toBeVisible();
+  await returnToStudio(page, presenter);
   await expect(page.locator("body")).not.toContainText(/Private budget concern|Run the pilot/);
   await action(page, "meeting").click();
   const review = page.locator("[data-meeting-review]");
@@ -284,8 +292,7 @@ test("opens a styled offline presenter window without refetching stylesheets", a
     await expect(stage(page)).toContainText("Pilot results");
     await expect(presenter.getByText(/^Source evidence is missing/)).toHaveCount(1);
     await expect(page.locator("body")).not.toContainText("Presenter only");
-    await presenter.getByRole("button", { name: "Back to Studio" }).click();
-    await expect.poll(() => presenter.isClosed()).toBe(true);
+    await returnToStudio(page, presenter);
     expect(requested).toEqual([]);
   } finally {
     await context.setOffline(false);
