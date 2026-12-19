@@ -25,6 +25,7 @@ test("landing header and signed-in mobile editor keep touch targets and topic ed
   await expect(enterLink).toHaveAttribute("href", "/app");
   await enterLink.tap();
   await expect(page).toHaveURL("/login?next=%2Fapp");
+  await expect(page.getByRole("heading", { name: "Sign in to keep thinking." })).toBeVisible();
 
   await openBlankEditor(page);
   await expect(page.getByRole("complementary", { name: "AI Chat Assistant" })).toBeHidden();
@@ -124,13 +125,14 @@ test("version history keeps preview actions and the first revision's focus ring 
   const phone = page.viewportSize()!;
   const desktop = { width: 1440, height: 900 };
   await page.setViewportSize(desktop);
-  await useLocalFixtures(page, true);
   const id = crypto.randomUUID();
   const title = "Version history layout";
   const document = documentFromTopic(title);
   const latest = { title, revision: 2, savedBy: "mobile-test", createdAt: "2026-01-01T00:00:00Z" };
   const api = `**/api/mindmaps/${id}`;
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [{ id, title, access: "owner", workspaceId: null, updatedAt: latest.createdAt }] }));
+  await useWorkspaceFixtures(page, {
+    maps: [{ id, title, access: "owner", workspaceId: null, updatedAt: latest.createdAt }],
+  });
   await page.route(api, (route) => route.fulfill({ json: { revision: latest.revision, document } }));
   await page.route(`${api}/revisions`, (route) => route.fulfill({ json: [latest, { ...latest, revision: 1 }] }));
   await page.route(`${api}/revisions/2`, (route) => route.fulfill({ json: { ...latest, document } }));
@@ -168,10 +170,11 @@ test("version history keeps preview actions and the first revision's focus ring 
 });
 
 test("shared viewers can navigate without editing controls covering the map", async ({ page }) => {
-  await useLocalFixtures(page, true);
   const id = "b20d682c-988a-48e2-8278-01796ed4faab";
   const title = "Shared map on a phone";
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [{ id, title, access: "viewer", workspaceId: null, updatedAt: "2026-01-01T00:00:00Z" }] }));
+  await useWorkspaceFixtures(page, {
+    maps: [{ id, title, access: "viewer", workspaceId: null, updatedAt: "2026-01-01T00:00:00Z" }],
+  });
   await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document: documentFromTopic(title) } }));
   await page.goto(`/app/mindmaps/${id}`);
   await expect(page.getByRole("application")).toBeVisible();
@@ -183,7 +186,7 @@ test("shared viewers can navigate without editing controls covering the map", as
   const drawer = page.locator("#lm-workspace-sidebar");
   await expect(drawer.getByRole("link", { name: title })).toHaveAttribute("aria-current", "page");
   await drawer.getByRole("button", { name: /Search/ }).tap();
-  await page.getByRole("button", { name: "Open: Shared maps" }).tap();
+  await page.getByRole("option", { name: "Open: Shared maps", exact: true }).tap();
   const main = page.getByRole("main");
   await expect(main.getByRole("link", { name: title })).toBeVisible();
   await expect(main.getByText("Read-only", { exact: true })).toBeVisible();
@@ -192,19 +195,18 @@ test("shared viewers can navigate without editing controls covering the map", as
 
 test("old Library links open Personal; Shared maps holds direct shares while joined workspaces sit at top level", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await useLocalFixtures(page, true);
   const team = crypto.randomUUID();
   const work = crypto.randomUUID();
   const elsewhere = crypto.randomUUID();
-  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [
-    { id: team, name: "Invited team", role: "viewer", memberCount: 2, createdAt: "" },
-    { id: work, name: "Work", role: "owner", memberCount: 0, createdAt: "" },
-  ] }));
-  const personal = { id: crypto.randomUUID(), title: "My plan", workspaceId: null, access: "owner", updatedAt: "" };
-  const incoming = Array.from({ length: 11 }, (_, index) => ({ ...personal, id: crypto.randomUUID(), title: `Incoming ${index + 1}`, workspaceId: elsewhere, access: "viewer" }));
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [personal, ...incoming,
-    { ...personal, id: crypto.randomUUID(), title: "Team plan", workspaceId: team, access: "viewer" },
-  ] }));
+  const personal = { id: crypto.randomUUID(), title: "My plan", workspaceId: null, access: "owner" as const, updatedAt: "" };
+  const incoming = Array.from({ length: 11 }, (_, index) => ({ ...personal, id: crypto.randomUUID(), title: `Incoming ${index + 1}`, workspaceId: elsewhere, access: "viewer" as const }));
+  await useWorkspaceFixtures(page, {
+    workspaces: [
+      { id: team, name: "Invited team", role: "viewer", memberCount: 2, createdAt: "" },
+      { id: work, name: "Work", role: "owner", memberCount: 0, createdAt: "" },
+    ],
+    maps: [personal, ...incoming, { ...personal, id: crypto.randomUUID(), title: "Team plan", workspaceId: team, access: "viewer" }],
+  });
   await page.goto("/app/library");
   await expect(page).toHaveURL(/\/app\/personal$/);
   const sidebar = page.locator("#lm-workspace-sidebar");
@@ -241,7 +243,7 @@ test("old Library links open Personal; Shared maps holds direct shares while joi
   await expect(main.getByRole("heading", { name: /Shared maps/ })).toBeVisible();
 
   await sidebar.getByRole("button", { name: /Search/ }).click();
-  await page.getByRole("button", { name: "Switch to workspace: Work" }).click();
+  await page.getByRole("option", { name: "Switch to workspace: Work", exact: true }).click();
   await expect(main.getByText("Private", { exact: true })).toBeVisible();
   await expect(main.getByRole("button", { name: "Share", exact: true })).toBeVisible();
   await main.getByRole("link", { name: "New Mind Map" }).click();
@@ -271,18 +273,19 @@ async function touchDragRow(source: Locator, target: Locator) {
 
 test("dragging a workspace row moves its expanded contents without navigating", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await useLocalFixtures(page, true);
   const design = crypto.randomUUID();
   const ops = crypto.randomUUID();
   const work = crypto.randomUUID();
-  const map = { id: crypto.randomUUID(), title: "Project notes", access: "owner", workspaceId: work, updatedAt: "" };
+  const map = { id: crypto.randomUUID(), title: "Project notes", access: "owner" as const, workspaceId: work, updatedAt: "" };
   const writes: string[][] = [];
-  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [
-    { id: design, name: "Design", role: "editor", memberCount: 2, createdAt: "" },
-    { id: ops, name: "Ops", role: "owner", memberCount: 0, createdAt: "" },
-    { id: work, name: "Work", role: "owner", memberCount: 1, createdAt: "" },
-  ] }));
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [map] }));
+  await useWorkspaceFixtures(page, {
+    maps: [map],
+    workspaces: [
+      { id: design, name: "Design", role: "editor", memberCount: 2, createdAt: "" },
+      { id: ops, name: "Ops", role: "owner", memberCount: 0, createdAt: "" },
+      { id: work, name: "Work", role: "owner", memberCount: 1, createdAt: "" },
+    ],
+  });
   await page.route("**/api/workspaces/order", (route) => {
     if (route.request().method() === "PUT") writes.push(route.request().postDataJSON());
     return route.fulfill({ json: writes.at(-1) ?? [] });
@@ -327,15 +330,16 @@ test("dragging a workspace row moves its expanded contents without navigating", 
 
 test("cancelling a workspace drag suppresses its late click but keeps later activation working", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await useLocalFixtures(page, true);
   const work = crypto.randomUUID();
   const ops = crypto.randomUUID();
-  const map = { id: crypto.randomUUID(), title: "Project notes", access: "owner", workspaceId: work, updatedAt: "" };
-  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [
-    { id: work, name: "Work", role: "owner", createdAt: "" },
-    { id: ops, name: "Ops", role: "owner", createdAt: "" },
-  ] }));
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [map] }));
+  const map = { id: crypto.randomUUID(), title: "Project notes", access: "owner" as const, workspaceId: work, updatedAt: "" };
+  await useWorkspaceFixtures(page, {
+    maps: [map],
+    workspaces: [
+      { id: work, name: "Work", role: "owner", createdAt: "" },
+      { id: ops, name: "Ops", role: "owner", createdAt: "" },
+    ],
+  });
   await page.goto(`/app/workspaces/${work}`);
   const sidebar = page.locator("#lm-workspace-sidebar");
   const row = sidebar.getByRole("button", { name: "Toggle mind maps in Work" });
@@ -394,8 +398,15 @@ test("sidebar row order can be retried and saved from a phone without changing o
   const orders = new Map<string, string[]>();
   let failNextSave = true;
   await page.route("**/api/auth/session", (route) => route.fulfill({ json: { user: { id: account, email: `${account}@example.test` }, expiresAt: null } }));
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [notes] }));
-  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [{ id: work, name: "Work", role: "owner", memberCount: 0, createdAt: "" }, ...joined] }));
+  await page.route("**/api/workspace/bootstrap", (route) => {
+    expect(route.request().headers()["x-loomind-owner"]).toBe(account);
+    return route.fulfill({ json: {
+      maps: [notes],
+      workspaces: [{ id: work, name: "Work", role: "owner", memberCount: 0, createdAt: "" }, ...joined],
+      order: orders.get(account) ?? [],
+      inboxInvites: [],
+    } });
+  });
   await page.route("**/api/workspaces/order", (route) => {
     expect(route.request().headers()["x-loomind-owner"]).toBe(account);
     if (route.request().method() === "PUT") {
