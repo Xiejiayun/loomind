@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { chromium, expect, webkit, type Page } from "@playwright/test";
-import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
+import { expect, type Page } from "@playwright/test";
+import { cloudBrowser, parseRequestJson, test, withPeerBrowser } from "./cloud-worker.js";
 import { createEditorInviteLink } from "./fixtures.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
@@ -60,8 +60,7 @@ test("three different photos use individual collaboration frames and reopen inta
   expect(Math.max(...frames)).toBeLessThan(192 * 1024);
   expect(Math.max(...frames)).toBeLessThan(Math.min(...frames) * 1.2);
   expect(new Set(checksums).size).toBe(titles.length);
-  const otherBrowser = await (browserName === "chromium" ? webkit : chromium).launch();
-  try {
+  await withPeerBrowser(browserName, async (otherBrowser) => {
     const fresh = await cloud.openPage(await otherBrowser.newContext(desktop), "photographer");
     await fresh.goto(mapUrl);
     await fresh.getByTitle(/^Fit to view/i).click();
@@ -71,5 +70,5 @@ test("three different photos use individual collaboration frames and reopen inta
       const source = await image.getAttribute("src");
       expect(createHash("sha256").update(Buffer.from(source!.split(",")[1], "base64")).digest("hex")).toBe(checksums[index]);
     }
-  } finally { await otherBrowser.close(); }
+  });
 });

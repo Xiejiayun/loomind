@@ -1,5 +1,5 @@
-import { chromium, expect, webkit, type Page } from "@playwright/test";
-import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
+import { expect, type Page } from "@playwright/test";
+import { cloudBrowser, parseRequestJson, test, withPeerBrowser } from "./cloud-worker.js";
 
 test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
 
@@ -51,8 +51,7 @@ test("public and invited viewers follow saved edits; revoking the public link ke
   await sharing.getByRole("button", { name: "Close" }).click();
 
   const memberContext = await browser.newContext(cloudBrowser);
-  const guestBrowser = await (browserName === "chromium" ? webkit : chromium).launch();
-  try {
+  await withPeerBrowser(browserName, async (guestBrowser) => {
     const member = await cloud.openPage(memberContext, "reviewer");
     await member.goto(invitation);
     await member.getByRole("button", { name: "Accept invite" }).click();
@@ -136,7 +135,7 @@ test("public and invited viewers follow saved edits; revoking the public link ke
     await expect(sharing.getByText("reviewer@example.test")).toHaveCount(0);
     await member.reload();
     await expect(member.getByRole("heading", { name: "Mind map not found" })).toBeVisible({ timeout: 15_000 });
-  } finally { await guestBrowser.close(); await memberContext.close(); }
+  }).finally(() => memberContext.close());
 });
 
 test("public link disclosure controls (none/metadata/excerpts), preview, password, pinned revision, and controlled copy", async ({ browser, context, cloud }) => {

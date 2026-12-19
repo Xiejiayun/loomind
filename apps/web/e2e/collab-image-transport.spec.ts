@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { chromium, expect, webkit, type Page } from "@playwright/test";
-import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
+import { expect, type Page } from "@playwright/test";
+import { cloudBrowser, parseRequestJson, test, withPeerBrowser } from "./cloud-worker.js";
 import { createEditorInviteLink } from "./fixtures.js";
 
 test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
@@ -40,8 +40,7 @@ test("an invited editor pulls the exact large image delta from D1 and can reopen
   const mapApi = `${cloud.origin}/api/mindmaps/${mapUrl.split("/").at(-1)}`;
   const invite = await createEditorInviteLink(author);
 
-  const otherBrowser = await (browserName === "chromium" ? webkit : chromium).launch();
-  try {
+  await withPeerBrowser(browserName, async (otherBrowser) => {
     const peer = await cloud.openPage(await otherBrowser.newContext(cloudBrowser), "reviewer");
     await peer.goto(invite);
     await peer.getByRole("button", { name: "Accept invite" }).click();
@@ -69,5 +68,5 @@ test("an invited editor pulls the exact large image delta from D1 and can reopen
     const source = await image.getAttribute("src");
     const asset = Object.values((parseRequestJson(saved.request()) as { assets?: Record<string, { sha256: string }> }).assets ?? {})[0];
     expect(checksum(source!.split(",")[1])).toBe(asset.sha256);
-  } finally { await otherBrowser.close(); }
+  });
 });

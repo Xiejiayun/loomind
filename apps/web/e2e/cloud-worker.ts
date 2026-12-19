@@ -1,7 +1,7 @@
 import { gunzipSync } from "node:zlib";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { test as base, type BrowserContext, type Page, type Request as PwRequest } from "@playwright/test";
+import { chromium, test as base, webkit, type Browser, type BrowserContext, type Page, type PlaywrightWorkerOptions, type Request as PwRequest } from "@playwright/test";
 
 export function parseRequestJson(request: PwRequest): unknown {
   const buf = request.postDataBuffer();
@@ -13,6 +13,22 @@ import { SignJWT } from "jose";
 import { createTestHarness } from "wrangler";
 
 export const cloudBrowser = { locale: "en-US", ignoreHTTPSErrors: true };
+
+export async function withPeerBrowser(
+  browserName: PlaywrightWorkerOptions["browserName"],
+  use: (peer: Browser) => Promise<void>,
+) {
+  const peer = await (browserName === "chromium" ? webkit : chromium).launch();
+  try {
+    await use(peer);
+  } finally {
+    try {
+      await Promise.all(peer.contexts().map((context) => context.close()));
+    } finally {
+      await peer.close();
+    }
+  }
+}
 
 interface CloudWorker {
   origin: string;

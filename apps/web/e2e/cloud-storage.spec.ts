@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { chromium, expect, webkit, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic, MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core/model";
-import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test, withPeerBrowser } from "./cloud-worker.js";
 
 const mib = 1024 * 1024;
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1440, height: 1000 } };
@@ -89,8 +89,7 @@ test("existing source-linked maps keep photos, private reviews and revocable pub
   await expect(policy).toBeChecked();
   await review.getByRole("button", { name: "Close" }).click();
 
-  const readers = await (browserName === "chromium" ? webkit : chromium).launch();
-  try {
+  await withPeerBrowser(browserName, async (readers) => {
     const member = await cloud.openPage(await readers.newContext(desktop), "field-reviewer");
     await member.goto(invite);
     await member.getByRole("button", { name: "Accept invite" }).click();
@@ -140,7 +139,7 @@ test("existing source-linked maps keep photos, private reviews and revocable pub
     expect(await imageDigest(member, titles[0])).toBe(digest);
     await member.getByRole("button", { name: "Node comments" }).click();
     await expect(comments.getByText(privateText, { exact: true })).toBeVisible();
-  } finally { await readers.close(); }
+  });
 });
 
 test("large maps retain every uploaded photo across browsers and in a downloaded earlier version", async ({ browserName, context, cloud }) => {
@@ -174,8 +173,7 @@ test("large maps retain every uploaded photo across browsers and in a downloaded
   expect(new Set(digests.values()).size).toBe(digests.size);
   await writer.close();
 
-  const otherBrowser = await (browserName === "chromium" ? webkit : chromium).launch();
-  try {
+  await withPeerBrowser(browserName, async (otherBrowser) => {
     const reader = await cloud.openPage(await otherBrowser.newContext(desktop), "reporter");
     await reader.goto(mapUrl);
     await reader.getByTitle(/^Fit to view/i).click();
@@ -188,7 +186,7 @@ test("large maps retain every uploaded photo across browsers and in a downloaded
     await history.getByRole("button", { name: /Download JSON/i }).click();
     const download = await downloading;
     expect(JSON.parse(await readFile((await download.path())!, "utf8"))).toEqual(earlier!.document);
-  } finally { await otherBrowser.close(); }
+  });
 });
 
 test("edits over 4 MiB survive a local reload without replacing the last cloud version", async ({ browser, context, cloud }) => {
