@@ -6,6 +6,7 @@ const fontUrls = {
   bold: new URL("../fonts/NotoSansSC-Bold.ttf", import.meta.url).href,
 };
 type FontStyle = keyof typeof fontUrls;
+export type PdfFontCache = Partial<Record<FontStyle, string>>;
 
 const loadedFaces = new Set<FontStyle>();
 const inflightLoads = new Map<FontStyle, Promise<string>>();
@@ -13,9 +14,6 @@ const inflightLoads = new Map<FontStyle, Promise<string>>();
 /**
  * Fetches a bundled CJK TTF font on demand, registers its browser `FontFace`
  * once for `svg2pdf` text measurement, and returns the base64 payload for jsPDF.
- * Unlike a permanent module-level string cache, the ~14 MB base64 string is
- * released from `inflightLoads` once the export resolves so heap memory is freed
- * while the browser's HTTP cache serves subsequent exports instantly.
  */
 function loadFont(style: FontStyle): Promise<string> {
   const inflight = inflightLoads.get(style);
@@ -36,13 +34,10 @@ function loadFont(style: FontStyle): Promise<string> {
       chunks.push(String.fromCharCode(...data.subarray(offset, offset + 8192)));
     }
     return btoa(chunks.join(""));
-  })();
-  inflightLoads.set(style, loading);
-  void loading.finally(() => {
-    if (inflightLoads.get(style) === loading) {
-      inflightLoads.delete(style);
-    }
+  })().finally(() => {
+    inflightLoads.delete(style);
   });
+  inflightLoads.set(style, loading);
   return loading;
 }
 
@@ -138,7 +133,7 @@ function normalizeWinAnsiTextNodes(element: Element): void {
 }
 
 /** Embed Unicode fonts only for text that cannot use the standard PDF fonts. */
-export async function preparePdfFonts(svg: Element, pdf: jsPDF): Promise<void> {
+export async function preparePdfFonts(svg: Element, pdf: jsPDF, cache: PdfFontCache = {}): Promise<void> {
   const styles = new Set<FontStyle>();
   for (const text of svg.querySelectorAll("text")) {
     const unicode = requiresUnicodePdfFont(text.textContent ?? "");
@@ -156,7 +151,8 @@ export async function preparePdfFonts(svg: Element, pdf: jsPDF): Promise<void> {
   }
   await Promise.all(Array.from(styles, async (style) => {
     const filename = `NotoSansSC-${style}.ttf`;
-    pdf.addFileToVFS(filename, await loadFont(style));
+    const data = cache[style] ??= await loadFont(style);
+    pdf.addFileToVFS(filename, data);
     pdf.addFont(filename, family, style);
   }));
 }

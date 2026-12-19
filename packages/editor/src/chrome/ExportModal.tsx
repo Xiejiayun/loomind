@@ -17,6 +17,7 @@ import {
   exportToSvgFile,
   exportToVectorPdf,
 } from "../canvas/export-raster.js";
+import type { PdfFontCache } from "../canvas/pdf-fonts.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { resolveActivePitchDeck } from "../pitch/compiler.js";
@@ -27,6 +28,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
   const doc = useMindmapStore((state) => state.doc);
   const { locale, t } = useEditorI18n();
   const { status, imageTooLarge, format, runExport } = useExportAction();
+  const pdfFonts = React.useRef<PdfFontCache>({});
   const [previewFormat, setPreviewFormat] = useState<ExportFormat>("pdf");
   const [pptxWarning, setPptxWarning] = useState<PitchExportReadinessSummary | null>(null);
   const [pngScaleNotice, setPngScaleNotice] = useState<{ actual: string; requested: number } | null>(null);
@@ -88,7 +90,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
           label={status === "exporting" && format === "pdf" ? t.exportModal.pdfExporting : t.exportModal.pdfLabel}
           desc={t.exportModal.pdfDesc}
           onPreview={() => setPreviewFormat("pdf")}
-          onClick={() => void runExport(() => exportToVectorPdf(doc, layout, `${baseName}.pdf`, measurer), "pdf")}
+          onClick={() => void runExport(() => exportToVectorPdf(doc, layout, `${baseName}.pdf`, measurer, pdfFonts.current), "pdf")}
         />
         <ExportBtn
           badge="PNG 1×"
