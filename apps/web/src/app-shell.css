@@ -5196,13 +5196,22 @@
   .lm-sandbox-host .lm-public-copy-btn { width: 40px; padding: 0; }
 }
 
-@container navigation (width < 385px) {
+@container navigation (width < 412px) {
   .lm-sandbox-host .lm-editor-navigation { gap: 2px; }
   .lm-sandbox-host .lm-lang-toggle { width: 40px; padding: 0; }
   .lm-sandbox-host .lm-lang-trigger-inner span, .lm-sandbox-host .lm-lang-caret { display: none; }
 }
 
 @media (width < 48rem) {
+  .lm-sandbox-host .lm-brand, .lm-sandbox-host .lm-lang-toggle {
+    min-width: 44px; min-height: 44px; justify-content: center;
+  }
+  @container navigation (width < 365px) {
+    .lm-sandbox-host .lm-editor-navigation { gap: 0; justify-content: space-between; }
+    .lm-sandbox-host .lm-editor-map-title {
+      position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%);
+    }
+  }
   .lm-editor-navigation {
     width: 100%;
     overflow-x: auto;
