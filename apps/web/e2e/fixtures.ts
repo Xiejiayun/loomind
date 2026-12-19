@@ -21,6 +21,16 @@ export async function openFileDialog(page: Page, action: "Import" | "Export") {
   return page.getByRole("dialog", { name: action + " map", exact: true });
 }
 
+export async function createEditorInviteLink(page: Page) {
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  const sharing = page.getByRole("dialog", { name: "Share Mind Map" });
+  await sharing.getByRole("button", { name: /^Can edit/i }).click();
+  await sharing.getByRole("button", { name: "Create Invite Link" }).click();
+  const invite = await sharing.locator("#lm-share-url").inputValue();
+  await sharing.getByRole("button", { name: "Close" }).click();
+  return invite;
+}
+
 export async function confirmImport(dialog: Locator, locale: "en" | "zh" = "en") {
   const label = locale === "zh" ? "确认替换并导入" : "Confirm & Import";
   await dialog.getByRole("button", { name: label, exact: true }).click();

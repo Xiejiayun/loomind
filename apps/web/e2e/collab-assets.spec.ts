@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { chromium, expect, webkit, type Page } from "@playwright/test";
 import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
+import { createEditorInviteLink } from "./fixtures.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
 test.use(desktop);
@@ -32,6 +33,8 @@ test("three different photos use individual collaboration frames and reopen inta
   const created = writer.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()));
   await writer.getByRole("button", { name: "Create from Outline" }).click();
   expect((await created).status()).toBe(200);
+  await expect(topic(writer, titles[0])).toBeVisible();
+  await createEditorInviteLink(writer);
   const mapUrl = writer.url();
   const api = `${cloud.origin}/api/mindmaps/${mapUrl.split("/").at(-1)}`;
   const checksums: string[] = [];
