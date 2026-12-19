@@ -1,4 +1,4 @@
-import { getTemplate, sameDocument, type MindmapDocument } from "@mindmap/core";
+import { sameDocument, type MindmapDocument } from "@mindmap/core";
 import { getWebMessages } from "../i18n.js";
 import {
   cachedDocumentDigest,
@@ -118,6 +118,7 @@ export class DraftWorkspace {
   readonly writerId = crypto.randomUUID();
 
   private draft?: LocalDraft;
+  private localReady = false;
   private closed = false;
   private cacheReadable = true;
   private needsLocalSave = false;
@@ -392,6 +393,8 @@ export class DraftWorkspace {
       if (!this.closed) this.localError(syncMessages().localReadError);
     }
     if (this.closed || this.owner !== reqOwner) return;
+    this.localReady = true;
+    if (!local && this.owner && this.id) return this.sync();
     if (local?.dirty && !history) local = { ...local, document: recoverLegacyBranches(local.document) };
     this.draft = this.withScope(local ?? { document: this.initialDocument(), revision: 0, dirty: false });
     if (history) {
@@ -411,7 +414,6 @@ export class DraftWorkspace {
   }
 
   private initialDocument(): MindmapDocument {
-    if (this.owner) return getTemplate("blank-organic").create();
     const document = documentFromTopic(getWebMessages().common.untitledMap);
     return { ...document, theme: { ...document.theme, paletteId: "workspace" } };
   }
@@ -428,7 +430,11 @@ export class DraftWorkspace {
   }
 
   edit(document: MindmapDocument) {
-    if (!this.draft || this.closed) return;
+    if (this.closed) return;
+    if (!this.draft) {
+      if (this.running || this.pullingRequired) return;
+      this.draft = this.withScope({ document, revision: 0, dirty: false });
+    }
     clearTimeout(this.remoteRefreshTimer);
     this.localGen += 1;
     this.draft = {
@@ -640,7 +646,7 @@ export class DraftWorkspace {
     if (
       !this.owner ||
       !this.id ||
-      !this.draft ||
+      !this.localReady ||
       this.closed ||
       this.running ||
       (this.conflicted && !useCloud) ||
@@ -656,7 +662,26 @@ export class DraftWorkspace {
     this.emitStatus({ label: s.syncingLabel, detail: s.syncingDetail, status: "syncing" });
     try {
       let keepPullingRequired = false;
-      if (this.pullingRequired || !this.draft.dirty || useCloud) {
+      if (!this.draft) {
+        const remote = await this.storage.readCloud(reqOwner, reqId, false);
+        if (this.closed || this.owner !== reqOwner) return;
+        if (!remote.document || remote.revision === 0) {
+          this.pullingRequired = false;
+          this.emitStatus({ label: s.unsyncedLabel, detail: getWebMessages().editorWorkspace.mapUnavailable, status: "unsynced" });
+          return;
+        }
+        this.show(remote.document);
+        this.draft = this.withScope({ document: remote.document, revision: remote.revision, dirty: false });
+        this.hasBeenSyncedToCloud = true;
+        this.confirmedBaseRevision = remote.revision;
+        this.pullingRequired = false;
+        if (this.usesV2() && this.cacheReadable) {
+          await this.confirmUpload(reqOwner, reqId, 0, remote.revision, remote.document);
+          if (this.closed || this.owner !== reqOwner) return;
+        } else {
+          this.needsLocalSave = true;
+        }
+      } else if (this.pullingRequired || !this.draft.dirty || useCloud) {
         const beforeGen = this.localGen;
         const beforeDoc = this.draft.document;
         const remote = await this.storage.readCloud(reqOwner, reqId, !useCloud);

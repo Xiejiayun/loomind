@@ -65,6 +65,45 @@ test("a delayed summary cannot open the old route after switching maps", async (
   await expect(page.getByText("Should not open")).toHaveCount(0);
 });
 
+test("a cold editor waits for its document and can retry without exposing an editable sample", async ({ page }) => {
+  const id = crypto.randomUUID();
+  const title = "Shared design notes";
+  const summary = { id, title, access: "editor", updatedAt: "2026-01-01", revision: 3, workspaceId: null };
+  await setLibrary(page, [summary]);
+  const document = documentFromTopic(title);
+  const snapshot = new LoroSyncAdapter(document).exportSnapshot();
+  const checkpoint = { room: crypto.randomUUID(), cursor: 0, snapshot: Buffer.from(snapshot).toString("base64") };
+  const pending = Promise.withResolvers<void>();
+  const url = `**/api/mindmaps/${id}`;
+  const writes: string[] = [];
+  let offline = true;
+  await page.route(url, async (route) => {
+    if (route.request().method() !== "GET") writes.push(route.request().method());
+    if (offline) {
+      await pending.promise;
+      return route.fulfill({ status: 503, json: { error: "Offline" } });
+    }
+    return route.fulfill({ json: { revision: 3, document, checkpoint } });
+  });
+  const request = page.waitForRequest(url);
+  await page.goto(`/app/mindmaps/${id}`);
+  await request;
+  try {
+    await expect(page.getByText("Opening mind map…", { exact: true })).toBeVisible();
+    await expect(page.getByRole("application")).toHaveCount(0);
+  } finally {
+    pending.resolve();
+  }
+  await expect(page.getByRole("alert")).toHaveText("This mind map is currently unavailable.");
+  await expect(page.getByRole("application")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Back to workspace" })).toHaveAttribute("href", "/app");
+  offline = false;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByRole("application").getByText(title, { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Format", exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test("a failed local read cannot start editing an unchecked cloud copy", async ({ page }) => {
   const id = crypto.randomUUID();
   const cloudMap = { id, title: "Cloud copy", access: "owner", updatedAt: "2026-01-01", workspaceId: null, revision: 1 };
