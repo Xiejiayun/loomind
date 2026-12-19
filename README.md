@@ -46,7 +46,7 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Logic Chart** · **Org Chart** · **Brace Map**
 - **Timeline** · **Fishbone Diagram** · **Matrix**
 - **Tree Table** · **Indented List**
-- **18 starter templates in `@loomind/core`** spanning all 9 structures. Browse map previews or search by name, subject, style or palette. Weekend Field Notes, A Night of Stargazing and Neighborhood Poster Workshop include editable topics in the current interface language. The SDK exposes `TEMPLATES` and `getTemplate()`.
+- **18 starter templates in `@loomind/core`** spanning all 9 structures. Browse map previews or search by name, subject, style or palette. Blank Organic Map (the sandbox default), Weekend Field Notes, A Night of Stargazing and Neighborhood Poster Workshop create editable topics in the current interface language. Switching languages leaves existing topics unchanged. The SDK exposes `TEMPLATES` and `getTemplate()`.
 - **Focused web creation (`/app`)**: Start directly from the workspace home composer by entering an AI prompt, pasting a Markdown/indented outline, or leaving the prompt empty and choosing **Create blank map** (which starts with one editable center topic in the selected space using the default organic layout, without sample branches or AI). Legacy `/app/create` links redirect to `/app`.
 
 ### Keyboard-First Canvas, Trackpad Gestures & Accessibility
