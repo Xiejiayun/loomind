@@ -1,5 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { documentFromTopic } from "../src/outline.js";
+import { useEditableMapFixture } from "./editable-map-fixture.js";
 import { openAccountSettings, openBlankEditor, useLocalFixtures, useWorkspaceFixtures } from "./fixtures.js";
 
 async function expectTouchTarget(button: Locator) {
@@ -125,18 +126,12 @@ test("version history keeps preview actions and the first revision's focus ring 
   const phone = page.viewportSize()!;
   const desktop = { width: 1440, height: 900 };
   await page.setViewportSize(desktop);
-  const id = crypto.randomUUID();
-  const title = "Version history layout";
-  const document = documentFromTopic(title);
-  const latest = { title, revision: 2, savedBy: "mobile-test", createdAt: "2026-01-01T00:00:00Z" };
-  const api = `**/api/mindmaps/${id}`;
-  await useWorkspaceFixtures(page, {
-    maps: [{ id, title, access: "owner", workspaceId: null, updatedAt: latest.createdAt }],
-  });
-  await page.route(api, (route) => route.fulfill({ json: { revision: latest.revision, document } }));
+  const map = await useEditableMapFixture(page, "Version history layout", 2);
+  const latest = { title: map.title, revision: map.revision, savedBy: "mobile-test", createdAt: map.updatedAt };
+  const api = `**/api/mindmaps/${map.id}`;
   await page.route(`${api}/revisions`, (route) => route.fulfill({ json: [latest, { ...latest, revision: 1 }] }));
-  await page.route(`${api}/revisions/2`, (route) => route.fulfill({ json: { ...latest, document } }));
-  await page.goto(`/app/mindmaps/${id}`);
+  await page.route(`${api}/revisions/2`, (route) => route.fulfill({ json: { ...latest, document: map.document } }));
+  await map.open();
   await page.getByRole("button", { name: "History", exact: true }).click();
   const history = page.getByRole("dialog", { name: "Version History" });
   const preview = history.locator(".lm-history-preview");
@@ -588,14 +583,8 @@ test("workspace shell never triggers an outer page scrollbar when sidebar and ma
 test("desktop editor shows only one sidebar toggle icon whether expanded or collapsed", async ({ page }) => {
   const phoneViewport = page.viewportSize()!;
   await page.setViewportSize({ width: 1280, height: 800 });
-  const id = "b20d682c-988a-48e2-8278-01796ed4faab";
-  const title = "Desktop sidebar toggle check";
-  await useWorkspaceFixtures(page, {
-    maps: [{ id, title, access: "owner", workspaceId: null, updatedAt: "2026-01-01T00:00:00Z" }],
-  });
-  await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document: documentFromTopic(title) } }));
-  await page.goto(`/app/mindmaps/${id}`);
-  await expect(page.getByRole("application")).toBeVisible();
+  const map = await useEditableMapFixture(page, "Desktop sidebar toggle check");
+  await map.open();
 
   const sidebarToggle = page.locator(".lm-sidebar-collapse-btn");
   const editorToggle = page.locator(".lm-editor-sidebar-toggle");
@@ -653,15 +642,9 @@ test("compact toolbar keeps touch targets inside viewport and exposes overflow v
 });
 
 test("desktop and narrow editor top bar never shows a horizontal scrollbar or clips controls or menus", async ({ page }) => {
-  const id = "d70c6c1e-8c1e-4b02-9a14-5c3db52a19ab";
-  const title = "西安10日游规划";
-  await useWorkspaceFixtures(page, {
-    maps: [{ id, title, access: "owner", workspaceId: null, updatedAt: "2026-01-01T00:00:00Z" }],
-  });
-  await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document: documentFromTopic(title) } }));
+  const map = await useEditableMapFixture(page, "西安10日游规划");
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(`/app/mindmaps/${id}`);
-  await expect(page.getByRole("application")).toBeVisible();
+  await map.open();
 
   const assertCleanTopbar = async (label: string) => {
     const report = await page.evaluate(() => {
