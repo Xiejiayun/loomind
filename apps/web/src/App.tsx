@@ -235,14 +235,14 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
   const { t, locale } = useI18n();
   const [showcaseMod, setShowcaseMod] = useState<LandingShowcaseModule | null>(cachedShowcaseModule);
   useEffect(() => {
-    if (cachedShowcaseModule) return;
+    if (showcaseMod) return;
     let active = true;
     void loadLandingShowcase().then((mod) => {
       cachedShowcaseModule = mod;
       if (active) setShowcaseMod(mod);
     }).catch(() => {});
     return () => { active = false; };
-  }, []);
+  }, [showcaseMod]);
   const featureIcons = [Sparkles, GitBranch, Boxes];
   const Showcase = showcaseMod?.LandingShowcase;
   const FeatureVisual = showcaseMod?.FeatureCardVisual;

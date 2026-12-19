@@ -8,6 +8,7 @@ async function openDemo(page: Page) {
   await page.clock.pauseAt(time);
   await page.goto("/");
   await expect(page.locator(".lm-showcase")).toBeVisible();
+  await expect(page.locator(".lm-showcase-placeholder, .lm-feat-visual-placeholder")).toHaveCount(0);
 }
 
 async function animationState(showcase: Locator) {
