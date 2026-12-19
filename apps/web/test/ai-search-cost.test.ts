@@ -322,6 +322,15 @@ describe("intent-aware web search, media gating, and cost optimization", () => {
     expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps aspect-ratio labels in image paths without ignoring explicit low resolutions", () => {
+    for (const ratio of ["4x3", "3x4", "16x9", "9x16", "3x2", "2x3", "4x5", "5x4"]) {
+      expect(isLowQualityImageUrl(`https://cdn.example.com/Monet_cathedrals_${ratio}.jpg`), ratio).toBe(false);
+    }
+    for (const path of ["img-1x1.gif", "photo_4x3.jpg?w=4&h=3", "4x3/thumb-64x64.jpg", "photo-16x9-1200x150.jpg"]) {
+      expect(isLowQualityImageUrl(`https://cdn.example.com/${path}`), path).toBe(true);
+    }
+  });
+
   it("filters low-res/extreme-aspect banners and downranks SEO farms while ranking authoritative docs higher", () => {
     expect(isLowQualityImageUrl("https://cdn.example.com/banners/promo.jpg")).toBe(true);
     expect(isLowQualityImageUrl("https://pixel.example.com/hit.png")).toBe(true);

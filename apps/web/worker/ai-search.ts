@@ -163,7 +163,8 @@ const LOW_QUALITY_IMAGE_PATH_RE = /(?:^|\/)(?:favicon(?:\.[^/?#]*)?|apple-touch-
 const LOW_QUALITY_IMAGE_EXT_RE = /\.(?:ico|svg|cur)(?:[?#]|$)/i;
 const LOW_QUALITY_IMAGE_SEGMENT_RE = /\/(?:favicons?|avatars?|sprites?|emojis?|badges?|icons?|banners?|ads?|advert(?:s|ising)?|trackers?)\//i;
 const LOW_QUALITY_IMAGE_HOST_RE = /^(?:pixel|track|tracking|metrics|analytics|ads|adservice|doubleclick)\./i;
-const LOW_QUALITY_IMAGE_DIM_PATH_RE = /(?:^|[/_-])(\d{1,4})x(\d{1,4})(?:[/_.-]|$)/i;
+const IMAGE_DIM_PATH_RE = /(?:^|[/_-])(\d{1,4})x(\d{1,4})(?=[/_.-]|$)/g;
+const IMAGE_ASPECT_LABELS = new Set(["4x3", "3x4", "16x9", "9x16", "3x2", "2x3", "4x5", "5x4"]);
 const IMAGE_DEDUPE_VARIANT_PARAMS = new Set([
   "w", "width", "h", "height", "size", "s", "q", "quality",
   "dpr", "fit", "crop", "auto", "fm", "format", "resize", "scale", "zoom",
@@ -390,12 +391,12 @@ export function isLowQualityImageUrl(rawUrl: string): boolean {
       const ratio = Math.max(explicitWidth, explicitHeight) / Math.min(explicitWidth, explicitHeight);
       if (ratio > 5) return true;
     }
-    const dimMatch = LOW_QUALITY_IMAGE_DIM_PATH_RE.exec(pathname);
-    if (dimMatch) {
-      const w = Number(dimMatch[1]);
-      const h = Number(dimMatch[2]);
-      if ((w > 0 && w < 100) || (h > 0 && h < 100)) return true;
-      if (w >= 100 && h >= 100 && Math.max(w, h) / Math.min(w, h) > 5) return true;
+    for (const [, widthLabel, heightLabel] of pathname.matchAll(IMAGE_DIM_PATH_RE)) {
+      if (IMAGE_ASPECT_LABELS.has(`${widthLabel}x${heightLabel}`)) continue;
+      const width = Number(widthLabel);
+      const height = Number(heightLabel);
+      if ((width > 0 && width < 100) || (height > 0 && height < 100)) return true;
+      if (width >= 100 && height >= 100 && Math.max(width, height) / Math.min(width, height) > 5) return true;
     }
     return false;
   } catch {
