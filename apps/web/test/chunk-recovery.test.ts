@@ -53,6 +53,33 @@ describe("stale chunk / dynamic import recovery", () => {
     expect(reload).toHaveBeenCalledTimes(2);
   });
 
+  it("preserves the offline page and keeps recovery available after reconnecting", async () => {
+    const network = { onLine: false };
+    const target = new EventTarget();
+    const storage = createMemoryStorage();
+    const reload = vi.fn();
+    const deps = { storage, reload, now: () => 10_000 };
+    const error = new TypeError("Failed to fetch dynamically imported module");
+    const cleanup = installChunkRecoveryListener(target, deps);
+    vi.stubGlobal("navigator", network);
+    try {
+      const failed = Object.assign(new Event("vite:preloadError", { cancelable: true }), { payload: error });
+      target.dispatchEvent(failed);
+      expect(failed.defaultPrevented).toBe(false);
+      expect(reload).not.toHaveBeenCalled();
+      await expect(importWithChunkRecovery(() => Promise.reject(error), deps)).rejects.toBe(error);
+      expect(storage.data.size).toBe(0);
+
+      network.onLine = true;
+      target.dispatchEvent(failed);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(attemptChunkReload(deps)).toBe(false);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("refuses automatic reload when sessionStorage is unavailable or throws", () => {
     const reload = vi.fn();
     expect(attemptChunkReload({ storage: null, reload })).toBe(false);
