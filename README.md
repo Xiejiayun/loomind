@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  9 Professional Structures · 14 Curated Templates · 11 Palettes & Hand-Drawn Sketch Mode · AI Co-Creation · Loro CRDT Live Sync & Version History · Fullscreen Outliner · Pitch Mode · <code>.xmind</code> / Vector PDF / PPTX I/O
+  9 Professional Structures · 18 Starter Templates · 15 Palettes & Hand-Drawn Sketch Mode · AI Co-Creation · Loro CRDT Live Sync & Version History · Fullscreen Outliner · Pitch Mode · <code>.xmind</code> / Vector PDF / PPTX I/O
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@ node dist/loomind-agent/loomind-mcp.mjs review --dir .loomind-maps
 
 ## Features
 
-### 9 Professional Structures, Mixed Layouts & 14 Templates
+### 9 Professional Structures, Mixed Layouts & 18 Starter Templates
 
 **Team templates:** On a workspace’s map list, its owner or editors can save a workspace map’s last cloud revision as a team template. Open the workspace from the sidebar to see its templates and create independent copies in the same workspace. Creating a copy starts a new map and revision history in the same workspace; editing or deleting the source, template, or copy does not change the others. Image blocks are copied too. Workspace viewers can see the catalog but cannot publish, remove, or create copies. Each workspace can hold 50 templates.
 Switch layout structures per branch on a single canvas to fit every stage from brainstorming to executive presentation:
