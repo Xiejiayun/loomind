@@ -142,7 +142,8 @@ for (const path of ["/app", "/app/mindmaps/b20d682c-988a-48e2-8278-01796ed4faab?
 }
 
 for (const legacyPath of ["/try", "/try/"]) {
-  test(`legacy ${legacyPath} replaces history and redirects signed-out visitors to login without 404 or AI calls`, async ({ page }) => {
+  const routeLabel = legacyPath.endsWith("/") ? `${legacyPath} (trailing slash)` : legacyPath;
+  test(`legacy ${routeLabel} replaces history and redirects signed-out visitors to login without 404 or AI calls`, async ({ page }) => {
     await useLocalFixtures(page);
     const forbiddenRequests: string[] = [];
     page.on("request", (request) => {
@@ -162,7 +163,7 @@ for (const legacyPath of ["/try", "/try/"]) {
     await expect(page.getByRole("heading", { name: landingTitle })).toBeVisible();
   });
 
-  test(`legacy ${legacyPath} replaces history to /app for signed-in visitors without creating maps or calling AI`, async ({ page }) => {
+  test(`legacy ${routeLabel} replaces history to /app for signed-in visitors without creating maps or calling AI`, async ({ page }) => {
     await useLocalFixtures(page, true);
     const aiRequests: string[] = [];
     page.on("request", (request) => {
