@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Check, MessageSquare, Pencil, RefreshCw, Trash2, X } from "lucide-react";
 import { collectAllTopics, getIntlLocale, richTextToPlainText } from "@mindmap/core";
@@ -150,6 +150,7 @@ function ReviewDialog({
   const msg = t.review;
   const dialog = useRef<HTMLDialogElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingMentionCaret = useRef<number | null>(null);
   const store = useMindmapStoreApi();
   const doc = useMindmapStore((state) => state.doc);
   const selectedIds = useMindmapStore((state) => state.selectedTopicIds);
@@ -254,19 +255,21 @@ function ReviewDialog({
     setMentionIndex(0);
   }, [mentionQuery?.query, mentionCandidates.length]);
 
+  useLayoutEffect(() => {
+    const caret = pendingMentionCaret.current;
+    if (caret === null) return;
+    pendingMentionCaret.current = null;
+    textareaRef.current?.focus();
+    textareaRef.current?.setSelectionRange(caret, caret);
+  }, [body, mentionQuery]);
+
   const insertMention = useCallback(
     (email: string) => {
       if (!mentionQuery) return;
       const applied = applyMentionSelection(body, mentionQuery, email, REVIEW_BODY_LIMIT);
+      pendingMentionCaret.current = applied.caret;
       setBody(applied.text);
       setMentionQuery(null);
-      requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(applied.caret, applied.caret);
-        }
-      });
     },
     [body, mentionQuery],
   );
