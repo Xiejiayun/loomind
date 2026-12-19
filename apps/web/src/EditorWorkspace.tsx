@@ -48,7 +48,7 @@ import { mapTitle, type MapAccess, type MindmapSummary } from "./drafts/shared.j
 import { DEFAULT_STORAGE, DraftWorkspace, type SyncState } from "./drafts/workspace.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { aiSeedTitle } from "./outline.js";
-import { navigate } from "./navigation.js";
+import { AppLink, navigate } from "./navigation.js";
 import { loadMapState } from "./persistence.js";
 import type { UiTheme } from "./ui.js";
 
@@ -697,6 +697,18 @@ function EditableEditor({
     }
   }, [onDuplicate, duplicating, t.mapList.duplicateError]);
 
+  if (!initial && workspaceReady && sync.status !== "syncing") {
+    return (
+      <div className="lm-not-found">
+        <p role="alert">{t.editorWorkspace.mapUnavailable}</p>
+        <button type="button" className="lm-primary-button" onClick={() => void workspace.current?.sync()}>
+          {t.common.retry}
+        </button>
+        <AppLink href="/app" className="lm-text-button">{t.notFound.backToWorkspace}</AppLink>
+      </div>
+    );
+  }
+
   if (
     !initial ||
     !editorAdapter ||
@@ -709,7 +721,7 @@ function EditableEditor({
       localOnly: map.localOnly,
     })
   ) {
-    return <div className="lm-loading">{t.common.openingMap}</div>;
+    return <div className="lm-loading" role="status">{t.common.openingMap}</div>;
   }
 
   const activeError = localError || listError || pilotError;
