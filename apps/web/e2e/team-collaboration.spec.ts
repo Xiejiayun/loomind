@@ -31,8 +31,11 @@ test("two editors see live presence, presenter spotlight, follow mode, real-time
   const sharing = owner.getByRole("dialog", { name: "Share Mind Map" });
   await sharing.getByRole("button", { name: /^Can edit/i }).click();
   await sharing.getByLabel("Invite by account email").fill("collab-peer@example.test");
+  const delivery = owner.waitForResponse((response) =>
+    response.url() === `${cloud.origin}/api/shares/direct` && response.request().method() === "POST");
   await sharing.getByRole("button", { name: "Send Invite" }).click();
-  await expect(sharing.getByRole("status")).toContainText("Invitation sent to collab-peer@example.test");
+  expect(await (await delivery).json()).toMatchObject({ email: "collab-peer@example.test", emailDelivery: "in_app_only" });
+  await expect(sharing.getByRole("status")).toContainText("In-app invitation queued for collab-peer@example.test");
   await sharing.getByRole("button", { name: "Close" }).click();
 
   const peerCtx = await browser.newContext(desktop);
@@ -68,8 +71,14 @@ test("two editors see live presence, presenter spotlight, follow mode, real-time
     await composer.type("@collab-ow");
     const mentionList = peerComments.getByTestId("mention-autocomplete");
     await expect(mentionList).toBeVisible({ timeout: 10_000 });
+    await peer.clock.install();
+    await peer.clock.pauseAt(await peer.evaluate(() => Date.now() + 1_000));
     await composer.press("Enter");
-    await composer.type("before launch.");
+    await composer.pressSequentially("before ");
+    await peer.clock.runFor(32);
+    await peer.clock.resume();
+    await composer.pressSequentially("launch.");
+    await expect(composer).toHaveValue("Please review @collab-owner@example.test before launch.");
     await peerComments.getByRole("button", { name: "Start discussion" }).click();
     await expect(peerComments.getByText(/collab-owner@example\.test/)).toBeVisible();
 
