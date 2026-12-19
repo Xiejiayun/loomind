@@ -3,6 +3,49 @@ import type { Locale } from "../i18n.js";
 type Branch = [title: string, first: string, second: string];
 export type StarterTopics = Record<Locale, Branch[]>;
 
+export const organicTopics: Record<Locale, { title: string; branches: [Branch, Branch, Branch]; review: string }> = {
+  zh: {
+    title: "中心主题", review: "复盘与迭代",
+    branches: [["核心思路", "关键洞察", "行动方案"], ["目标拆解", "短期里程碑", "长期愿景"], ["资源与风险", "核心资源", "潜在风险"]],
+  },
+  "zh-TW": {
+    title: "中心主題", review: "回顧與改進",
+    branches: [["核心構想", "關鍵洞察", "行動方案"], ["目標拆解", "短期里程碑", "長期願景"], ["資源與風險", "核心資源", "潛在風險"]],
+  },
+  en: {
+    title: "Central Topic", review: "Review and refine",
+    branches: [["Core idea", "Key insights", "Action plan"], ["Goals", "Near-term milestones", "Long-term vision"], ["Resources and risks", "Key resources", "Potential risks"]],
+  },
+  ja: {
+    title: "中心トピック", review: "振り返りと改善",
+    branches: [["基本方針", "主な気づき", "行動計画"], ["目標の整理", "短期の節目", "長期ビジョン"], ["リソースとリスク", "主なリソース", "潜在的なリスク"]],
+  },
+  ko: {
+    title: "중심 주제", review: "회고와 개선",
+    branches: [["핵심 아이디어", "주요 인사이트", "실행 계획"], ["목표 세분화", "단기 이정표", "장기 비전"], ["자원과 위험", "핵심 자원", "잠재적 위험"]],
+  },
+  es: {
+    title: "Tema central", review: "Revisión y mejora",
+    branches: [["Idea principal", "Hallazgos clave", "Plan de acción"], ["Objetivos", "Hitos a corto plazo", "Visión a largo plazo"], ["Recursos y riesgos", "Recursos clave", "Posibles riesgos"]],
+  },
+  fr: {
+    title: "Sujet central", review: "Bilan et améliorations",
+    branches: [["Idée principale", "Points clés", "Plan d’action"], ["Objectifs", "Jalons à court terme", "Vision à long terme"], ["Ressources et risques", "Ressources clés", "Risques potentiels"]],
+  },
+  de: {
+    title: "Zentrales Thema", review: "Rückblick und Verbesserung",
+    branches: [["Grundidee", "Wichtige Erkenntnisse", "Aktionsplan"], ["Ziele", "Kurzfristige Meilensteine", "Langfristige Vision"], ["Ressourcen und Risiken", "Wichtige Ressourcen", "Mögliche Risiken"]],
+  },
+  pt: {
+    title: "Tema central", review: "Revisão e melhoria",
+    branches: [["Ideia principal", "Descobertas importantes", "Plano de ação"], ["Objetivos", "Marcos de curto prazo", "Visão de longo prazo"], ["Recursos e riscos", "Recursos essenciais", "Possíveis riscos"]],
+  },
+  ru: {
+    title: "Центральная тема", review: "Итоги и улучшения",
+    branches: [["Основная идея", "Ключевые выводы", "План действий"], ["Цели", "Ближайшие этапы", "Долгосрочное видение"], ["Ресурсы и риски", "Ключевые ресурсы", "Возможные риски"]],
+  },
+};
+
 export const trailNotes: StarterTopics = {
   zh: [
     ["林间小径", "从北门出发", "在木桥处左转"], ["湖边营地", "标出帐篷位置", "画下清晨的光线"],
