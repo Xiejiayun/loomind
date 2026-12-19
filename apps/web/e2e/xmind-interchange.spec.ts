@@ -2,11 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, expect, webkit, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { strToU8, zipSync } from "fflate";
 import { createDocument, createSheet, createTopic, type MindmapDocument } from "@mindmap/core/model";
 import { nativeSheet } from "../../../packages/core/test/fixtures/xmind-appearance.js";
-import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test, withPeerBrowser } from "./cloud-worker.js";
 import { confirmImport, openFileDialog } from "./fixtures.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
@@ -208,8 +208,7 @@ test("transfers both sheets, editable rich titles, equation source and identical
   const path = testInfo.outputPath(download.suggestedFilename());
   await download.saveAs(path);
 
-  const other = await (browserName === "chromium" ? webkit : chromium).launch();
-  try {
+  await withPeerBrowser(browserName, async (other) => {
     const reader = await cloud.openPage(await other.newContext(desktop), "reviewer");
     const { api, headers } = await openSavedMap(reader, cloud.origin, "reviewer", createDocument());
     await expect(reader.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
@@ -229,5 +228,5 @@ test("transfers both sheets, editable rich titles, equation source and identical
     expect(restored.sheets).toEqual(original.sheets);
     expect(restored.activeSheetId).toBe("two");
     expect(restored.assets).toEqual(original.assets);
-  } finally { await other.close(); }
+  });
 });
