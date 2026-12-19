@@ -19,8 +19,9 @@ export function TemplatePickerDialog({ open, theme, onClose, onSelect }: {
   const [query, setQuery] = useState("");
   const templates = useMemo(() => open ? TEMPLATES.map(template => {
     const info = getTemplateInfo(template.id, locale, template);
-    const style = `${getSkeletonInfo(template.skeletonId, locale).name} · ${getPaletteLabel(template.paletteId, locale)}`;
-    const search = `${info.name} ${info.description} ${style} ${template.structure}`.toLocaleLowerCase(locale);
+    const skeleton = getSkeletonInfo(template.skeletonId, locale);
+    const style = `${skeleton.name} · ${getPaletteLabel(template.paletteId, locale)}`;
+    const search = [info.name, info.description, style, template.structure, ...(skeleton.keywords ?? [])].join(" ").toLocaleLowerCase(locale);
     return { template, info, style, search, doc: template.create() };
   }) : [], [open, locale]);
   const matches = templates.filter(item => item.search.includes(query.trim().toLocaleLowerCase(locale)));

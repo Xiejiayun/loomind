@@ -312,6 +312,7 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(prompts.get("cluster")).toContain("ACTION (cluster)");
     expect(prompts.get("elaborateNote")).toContain("ACTION (elaborateNote)");
     expect(prompts.get("restyle")).toContain("ACTION (restyle)");
+    expect(prompts.get("restyle")).toContain("Soft Illustration");
     expect(prompts.get("critique")).toContain("RED TEAM AUDIT MODE");
     // Every action prompt is unique
     expect(new Set(prompts.values()).size).toBe(nodeActions.length);
@@ -900,6 +901,7 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(standardSys).toContain("GRANULARITY: Standard substantive depth");
     expect(standardSys).toContain("CONCRETENESS & ANTI-VAGUENESS STANDARD");
     expect(standardSys).toContain("Rich nested milestones on timelines & plans");
+    expect(standardSys).toContain("轻彩插画");
     expect(standardSys).toContain("illustrated-journal");
     expect(standardSys).toContain("illustrationHint");
     expect(GENERATE_MAP_JSON_SCHEMA.properties.root.properties.illustrationHint).toEqual({ type: "string" });

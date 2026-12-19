@@ -52,7 +52,7 @@ const doc = importFromMarkdown("# 项目计划\n- 需求\n- 验收");
 const svg = serializeToSvg(doc);
 ```
 
-`@loomind/core` 导出 `THEME_PRESETS`，7 种视觉骨架各有一张预设卡，可独立搭配 15 种配色。`getTemplate("year-journal").create()`、`getTemplate("trail-notes").create()` 和 `getTemplate("night-sky").create()` 是同一插画手账骨架的不同内容示例；`poster-workshop` 使用版画海报骨架。
+`@loomind/core` 导出 `THEME_PRESETS`，7 种视觉骨架各有一张预设卡，可独立搭配 15 种配色。`getTemplate("year-journal").create()`、`getTemplate("trail-notes").create()` 和 `getTemplate("night-sky").create()` 共用「轻彩插画」骨架；`poster-workshop` 使用「版画海报」骨架。「轻彩插画」沿用 `illustrated-journal` ID，`getSkeletonInfo(id, locale).keywords` 中的旧名可用于搜索。
 
 用 `createThemeCommand(doc, sheetId, JOURNAL_THEME)` 构造命令，再交给编辑器或同步适配器。多画布默认只修改目标画布，传入第四个参数 `"all"` 才同时更新文档默认主题和已有的画布覆盖，一次撤销即可恢复。底层 `{ type: "theme/set", patch }` 不指定 `sheetId` 时仍修改文档默认主题。读取画布的实际主题请使用 `applyThemePatch(doc.theme, sheet.theme)`：显式切换配色时清空旧的主题底色与分支色，切换骨架时清空旧的主题级节点样式；同一补丁中提供的新样式以及节点自身的样式保留。
 
@@ -60,7 +60,7 @@ const svg = serializeToSvg(doc);
 
 `suggestIllustration(topic, branchIndex)` 为中心（不传下标）和一级分支选图。下标只用于区分节点层级，不决定配图。标题会匹配多语言名称、同义词和低歧义的素材关键词，明确题材优先于“计划”等泛词。例如“每周课表”匹配日历，“四周有氧进阶”匹配跑步者。标题不明确时参考生成提示、副标题、标签和直接子节点的共同题材。仍无匹配时，中心使用手账封面，分支按标题稳定选择文具装饰。`getIllustrationSuggestions(topic, branchIndex)` 还返回 `isFallback` 标识及 `related` 候选，`suggested` 与单图接口一致。重排分支或改配色不会使插画按位置轮换。
 
-生成任意风格的导图时，模型可以在同一次响应里用 `illustrationHint` 提供单个 Emoji。`@loomind/ai` 通过 `illustrationFromEmoji(value)` 将其转换为已知的本地素材 ID，再存入 `MindmapTopic.illustrationHint`；未知值和深层提示会被忽略。提示不会改变主题，切换到插画手账后才展示配图。修改标题文字会清除旧提示。编辑时可直接点击画布上的插画，或从格式面板打开插画库，在预览中切换节点；生成过程中也可手选已显示的插画。
+生成任意风格的导图时，模型可以在同一次响应里用 `illustrationHint` 提供单个 Emoji。`@loomind/ai` 通过 `illustrationFromEmoji(value)` 将其转换为已知的本地素材 ID，再存入 `MindmapTopic.illustrationHint`；未知值和深层提示会被忽略。提示不会改变主题，切换到「轻彩插画」后才展示配图。修改标题文字会清除旧提示。编辑时可直接点击画布上的插画，或从格式面板打开插画库，在预览中切换节点；生成过程中也可手选已显示的插画。
 
 用 `{ type: "topic/setIllustration", sheetId, topicId, illustrationId: "coffee" }` 为中心或一级分支指定插画；传 `"none"` 单独隐藏，省略 `illustrationId` 恢复自动。用户图片或贴纸始终优先，自动提示不会覆盖手选或隐藏。`showIllustrations: false` 隐藏插画和纸纹，不删除已指定的素材。备份与 Loomind 的 XMind 扩展仅记录手选和提示 ID，不往 `doc.assets` 写入图片。SVG 内嵌矢量，透明背景导出不带纸纹。编辑器的主题工坊仅在应用时提交，可同时撤销配色和插画更改；本机收藏只保存主题配置，不包含节点或文档内容。
 

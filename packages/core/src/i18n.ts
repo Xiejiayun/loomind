@@ -481,11 +481,18 @@ export function getPaletteLabel(id: PaletteId, locale: Locale = currentLocale): 
   return PALETTE_LABELS[locale]?.[id] ?? PALETTE_LABELS.en[id] ?? id;
 }
 
-const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; description: string }>> = {
+interface SkeletonInfo {
+  name: string;
+  description: string;
+  keywords?: string[];
+}
+
+const SKELETON_INFO: Record<Locale, Record<SkeletonId, SkeletonInfo>> = {
   zh: {
     "block-print": { name: "版画海报", description: "大字标题、实色标块与硬朗直角连线" },
     "illustrated-journal": {
-      name: "插画手账",
+      name: "轻彩插画",
+      keywords: ["插画手账"],
       description: "按节点标题自动配图，也可以在插画库里手动挑选",
     },
     "xmind-organic": {
@@ -512,7 +519,8 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
   "zh-TW": {
     "block-print": { name: "版畫海報", description: "大字標題、實色色塊與俐落直角連線" },
     "illustrated-journal": {
-      name: "插畫手帳",
+      name: "輕彩插畫",
+      keywords: ["插畫手帳"],
       description: "依節點標題自動配圖，也可以在插畫庫裡自行挑選",
     },
     "xmind-organic": {
@@ -539,7 +547,8 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
   en: {
     "block-print": { name: "Block Print", description: "Bold headlines, solid color blocks and angular lines" },
     "illustrated-journal": {
-      name: "Illustrated Journal",
+      name: "Soft Illustration",
+      keywords: ["Illustrated Journal"],
       description: "Art matches each topic title. Pick a different illustration anytime.",
     },
     "xmind-organic": {
@@ -566,7 +575,8 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
   ja: {
     "block-print": { name: "版画ポスター", description: "太い見出し、鮮やかな色面と直角の線" },
     "illustrated-journal": {
-      name: "イラスト手帳",
+      name: "淡彩イラスト",
+      keywords: ["イラスト手帳"],
       description: "トピック名に合わせて自動で選択。好きなイラストにも変更できます。",
     },
     "xmind-organic": {
@@ -593,7 +603,8 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
   ko: {
     "block-print": { name: "판화 포스터", description: "굵은 제목, 선명한 색상 블록과 직각 연결선" },
     "illustrated-journal": {
-      name: "그림 일기",
+      name: "소프트 일러스트",
+      keywords: ["그림 일기"],
       description: "주제 제목에 맞는 그림을 자동으로 고르거나 직접 선택하세요.",
     },
     "xmind-organic": {
@@ -620,7 +631,8 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
   es: {
     "block-print": { name: "Grabado", description: "Titulares en negrita, bloques de color y líneas en ángulo" },
     "illustrated-journal": {
-      name: "Diario ilustrado",
+      name: "Ilustración suave",
+      keywords: ["Diario ilustrado"],
       description: "Ilustraciones según el título de cada tema. También puedes elegirlas.",
     },
     "xmind-organic": {
@@ -647,7 +659,8 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
   fr: {
     "block-print": { name: "Gravure", description: "Titres gras, aplats de couleur et lignes angulaires" },
     "illustrated-journal": {
-      name: "Carnet illustré",
+      name: "Illustration douce",
+      keywords: ["Carnet illustré"],
       description: "Les illustrations suivent les titres. Vous pouvez aussi les choisir.",
     },
     "xmind-organic": {
@@ -674,7 +687,8 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
   de: {
     "block-print": { name: "Blockdruck", description: "Fette Titel, kräftige Farbflächen und eckige Linien" },
     "illustrated-journal": {
-      name: "Illustratives Journal",
+      name: "Zarte Illustration",
+      keywords: ["Illustratives Journal"],
       description: "Bilder passend zum Thema oder selbst aus der Galerie gewählt.",
     },
     "xmind-organic": {
@@ -701,7 +715,8 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
   pt: {
     "block-print": { name: "Gravura", description: "Títulos em negrito, blocos de cor e linhas angulares" },
     "illustrated-journal": {
-      name: "Diário ilustrado",
+      name: "Ilustração suave",
+      keywords: ["Diário ilustrado"],
       description: "As ilustrações seguem os títulos. Você também pode escolhê-las.",
     },
     "xmind-organic": {
@@ -728,7 +743,8 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
   ru: {
     "block-print": { name: "Гравюра", description: "Жирные заголовки, цветные блоки и ломаные линии" },
     "illustrated-journal": {
-      name: "Дневник с рисунками",
+      name: "Лёгкий рисунок",
+      keywords: ["Дневник с рисунками"],
       description: "Подбор иллюстраций по названию темы или вручную.",
     },
     "xmind-organic": {
@@ -757,7 +773,7 @@ const SKELETON_INFO: Record<Locale, Record<SkeletonId, { name: string; descripti
 export function getSkeletonInfo(
   id: SkeletonId,
   locale: Locale = currentLocale,
-): { name: string; description: string } {
+): SkeletonInfo {
   return SKELETON_INFO[locale]?.[id] ?? SKELETON_INFO.en[id] ?? { name: id, description: "" };
 }
 
