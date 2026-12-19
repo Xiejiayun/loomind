@@ -15,7 +15,7 @@ interface PreviewProps {
   original: boolean;
   onCompare: (original: boolean) => void;
   editingTopic?: string;
-  onSelectTopic: (id: string) => void;
+  onSelectTopic?: (id: string) => void;
 }
 
 interface PreviewImage {
@@ -108,7 +108,7 @@ export function ThemeMapPreview({ doc, measurer, theme, appearance, original, on
         onLostPointerCapture={() => { drag.current = null; }}>
         {image && <div className="relative" style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}>
           <img alt={sheet.title} draggable={false} src={image.src} onError={() => setImage(null)} className="size-full object-contain" />
-          {editingTopic && <svg className="lm-art-overlay" viewBox={image.viewBox} aria-hidden="true">
+          {onSelectTopic && <svg className="lm-art-overlay" viewBox={image.viewBox} aria-hidden="true">
             {image.topics.map(({ id, box }) => (
               <rect key={id} data-art-topic={id} data-selected={id === editingTopic} onClick={() => { if (!panned.current) onSelectTopic(id); }}
                 x={box.x} y={box.y} width={box.width} height={box.height} rx={14} vectorEffect="non-scaling-stroke" />

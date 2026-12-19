@@ -157,6 +157,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     themePresets: "テーマプリセット",
     studio: {
       artwork: "イラスト", artTopic: "対象のトピック", autoArt: "自動", noArt: "なし", enableArt: "今の配色でイラスト手帳を使う",
+      changeArt: "イラストを変更", defaultArt: "既定の飾り",
       occupied: "このトピックの画像やステッカーが優先されます。", previousTopic: "前のトピック", nextTopic: "次のトピック",
       searchArt: "イラストを検索", artCategory: "イラストの分類", moreArt: "さらに表示",
       title: "テーマスタジオ", browse: "ライブラリ", customize: "カスタマイズ", original: "元の図", preview: "プレビュー", apply: "テーマを適用", reset: "元に戻す",

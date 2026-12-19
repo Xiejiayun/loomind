@@ -2,6 +2,7 @@ import { categories, catalogJson } from "../generated/illustrations/catalog.js";
 import { emojiIds } from "../generated/illustrations/emoji.js";
 import { fluentIds } from "../generated/illustrations/ids.js";
 import { getLocale, type Locale } from "../i18n.js";
+import { fnv1aSeed } from "../layout/svg-paths.js";
 import {
   JOURNAL_ILLUSTRATION_IDS, richTextToPlainText, THEME_ILLUSTRATION_IDS,
   type FluentIllustrationId, type JournalIllustrationId, type MindmapTopic, type ThemeIllustrationId,
@@ -20,7 +21,7 @@ const library = {
   sketchbook: artwork("手账", "手帳", "Journal", "手帳", "일기", "Diario", "Carnet", "Tagebuch", "Diário", "Дневник",
     "日记|日記|随笔|隨筆|sketchbook|diary|journaling|日誌|일지"),
   calendar: artwork("日历", "日曆", "Calendar", "カレンダー", "달력", "Calendario", "Calendrier", "Kalender", "Calendário", "Календарь",
-    "约定|約定|日程|排期|计划|計畫|规划|規劃|行程|日期|计划表|agenda|schedule|planning|plan|plans|dates|予定|일정|план"),
+    "约定|約定|日程|排期|计划|計畫|规划|規劃|行程|日期|计划表|课表|課表|排课|排課|时间表|時間表|agenda|schedule|timetable|class schedule|planning|plan|plans|dates|予定|時間割|일정|시간표|план"),
   coffee: artwork("咖啡", "咖啡", "Coffee", "コーヒー", "커피", "Café", "Café", "Kaffee", "Café", "Кофе",
     "早餐|下午茶|早饭|早飯|餐饮|美食|休息|breakfast|cafe|lunch|tea|food|break|朝食|아침 식사|desayuno|petit déjeuner|frühstück|завтрак"),
   plane: artwork("纸飞机", "紙飛機", "Paper plane", "紙飛行機", "종이비행기", "Avión de papel", "Avion en papier", "Papierflieger", "Avião de papel", "Самолётик",
@@ -36,9 +37,9 @@ const library = {
   bulb: artwork("灯泡", "燈泡", "Light bulb", "電球", "전구", "Bombilla", "Ampoule", "Glühbirne", "Lâmpada", "Лампочка",
     "灵感|靈感|想法|创意|創意|思路|创新|創新|头脑风暴|腦力激盪|idea|ideas|insight|insights|inspiration|brainstorm|brainstorming|innovation|アイデア|아이디어|idée|idées|ideen|ideias|идеи"),
   checklist: artwork("清单", "清單", "Checklist", "チェックリスト", "체크리스트", "Lista", "Liste", "Checkliste", "Lista", "Список",
-    "任务|任務|待办|待辦|准备|準備|行动|行動|步骤|步驟|出发前|出發前|task|tasks|todo|to do|actions|next steps|before heading out|出発前|출발 전|antes de salir|avant de partir|vor dem aufbruch|antes de sair|перед выходом"),
+    "任务|任務|待办|待辦|准备|準備|行动|行動|步骤|步驟|项目管理|專案管理|执行方案|執行方案|出发前|出發前|task|tasks|todo|to do|actions|project management|next steps|before heading out|出発前|출발 전|antes de salir|avant de partir|vor dem aufbruch|antes de sair|перед выходом"),
   chart: artwork("图表", "圖表", "Chart", "グラフ", "차트", "Gráfico", "Graphique", "Diagramm", "Gráfico", "График",
-    "数据|數據|统计|統計|分析|趋势|趨勢|业绩|業績|营收|metrics|results|analytics|analysis|data|sales|charts|statistics|データ|데이터|datos|données|daten|dados|данные"),
+    "数据|數據|统计|統計|分析|趋势|趨勢|业绩|業績|营收|复盘|復盤|回顾|回顧|retrospective|progress review|weekly review|metrics|results|analytics|analysis|data|sales|charts|statistics|データ|데이터|datos|données|daten|dados|данные"),
   coins: artwork("金币", "金幣", "Coins", "コイン", "동전", "Monedas", "Pièces", "Münzen", "Moedas", "Монеты",
     "预算|預算|成本|开支|開支|财务|財務|资金|資金|费用|費用|收入|理财|理財|价格|價格|budget|money|finance|funding|pricing|price|cost|costs|expenses|savings|予算|예산|presupuesto|finanzen|orçamento|бюджет"),
   team: artwork("团队", "團隊", "Team", "チーム", "팀", "Equipo", "Équipe", "Team", "Equipe", "Команда",
@@ -147,11 +148,18 @@ const concepts: Partial<Record<FluentIllustrationId, string>> = {
   "fluent-handshake": "合作伙伴|合作夥伴|商务合作|谈判|談判|partnership|negotiation|agreement",
   "fluent-recycling-symbol": "回收|循环经济|循環經濟|低碳|减排|減排|可持续|永續|recycling|carbon reduction",
   "fluent-thermometer": "气候|氣候|气温|氣溫|变暖|暖化|climate|global warming|temperature",
+  "fluent-sun-behind-cloud": "天气|天氣|气象|氣象|weather|forecast|天気|날씨",
+  "fluent-cloud-with-snow": "冬季天气|冬季天氣|降雪|雨雪|暴雪|雪天|winter weather|snowfall|snowstorm|blizzard",
+  "fluent-snowflake": "冬季|冬天|冰雪|严寒|嚴寒|低温|低溫|winter|frost|freezing",
   "fluent-battery": "储能|儲能|电量|電量|续航|續航|energy storage|battery life",
   "fluent-soccer-ball": "足球|世界杯|世界盃|football|soccer|world cup",
   "fluent-basketball": "篮球|籃球|NBA|basketball",
-  "fluent-person-running": "跑步|晨跑|马拉松|馬拉松|running|jogging|marathon",
-  "fluent-person-lifting-weights": "健身|体能|體能|力量训练|力量訓練|workout|weightlifting|strength training",
+  "fluent-person-running": "跑步|晨跑|慢跑|长跑|長跑|马拉松|馬拉松|有氧|心肺耐力|running|jogging|marathon|cardio|aerobic|aerobics|有酸素|유산소",
+  "fluent-person-lifting-weights": "健身|体能|體能|力量训练|力量訓練|举铁|舉鐵|负重|負重|workout|fitness|conditioning|weightlifting|strength training|weight training",
+  "fluent-flexed-biceps": "力量|肌力|增肌|抗阻|核心训练|核心訓練|俯卧撑|伏地挺身|strength|muscles|resistance training|push ups|筋力|근력",
+  "fluent-person-in-lotus-position": "冥想|瑜伽|瑜珈|正念|拉伸|伸展|meditation|mindfulness|yoga|stretching",
+  "fluent-person-in-bed": "早睡|睡眠|作息|失眠|sleep|bedtime|insomnia",
+  "fluent-stopwatch": "计时|計時|间歇训练|間歇訓練|配速|interval training|pacing|hiit",
   "fluent-green-salad": "营养|營養|饮食|飲食|nutrition|diet|healthy eating",
   "fluent-airplane": "飞机|飛機|航空|机场|機場|airport|aviation|airplane",
   "fluent-high-speed-train": "高铁|高鐵|铁路|鐵路|railway|high speed rail",
@@ -174,15 +182,21 @@ const generalTerms = new Set([
 const broadTerms = new Set([
   "学习", "學習", "研究", "探索", "分析", "数据", "數據", "知识", "知識", "设计", "設計", "比赛", "比賽", "运动", "運動",
   "教育", "课程", "課程", "早餐", "餐饮", "美食", "education", "course", "breakfast", "food", "lunch",
+  "冬季", "冬天", "winter", "复盘", "復盤", "回顾", "回顧", "retrospective",
   "study", "learning", "research", "explore", "analysis", "data", "design", "exercise", "review", "overview",
 ]);
-const strength = { tag: 1, general: 2, alias: 3, literal: 4, concept: 5, emoji: 6 };
+const ambiguousTags = new Set([
+  "中心", "周末", "週末", "训练", "訓練", "秋天", "记录", "記錄", "人物", "速度", "方向", "阶段", "階段", "节奏", "節奏",
+  "class", "test", "second", "made", "with", "more", "weekend", "person", "move", "fast", "quick", "position",
+]);
+const strength = { tag: 1, general: 2, alias: 3, keyword: 4, literal: 5, concept: 6, emoji: 7 };
 type Candidate = { id: ThemeIllustrationId; weight: number };
-let keywords: Map<string, Candidate[]> | undefined;
+let keywords: { index: Map<string, Candidate[]>; tags: Map<string, FluentIllustrationId[]> } | undefined;
 
 function getKeywords() {
   if (keywords) return keywords;
   const index = new Map<string, Candidate[]>();
+  const tags = new Map<string, FluentIllustrationId[]>();
   function add(id: ThemeIllustrationId, terms: string[], weight: number) {
     for (const term of terms) {
       const word = normalize(term);
@@ -204,9 +218,15 @@ function getKeywords() {
   for (const id of fluentIds) {
     add(id, Object.values(catalog[id].labels), strength.literal);
     if (concepts[id]) add(id, concepts[id].split("|"), strength.concept);
+    for (const tag of catalog[id].tags.split("|")) {
+      if (!tag) continue;
+      const ids = tags.get(tag);
+      if (ids) ids.push(id);
+      else tags.set(tag, [id]);
+    }
   }
-  keywords = index;
-  return index;
+  keywords = { index, tags };
+  return keywords;
 }
 
 function rankedMatches(text: string, search = false) {
@@ -217,13 +237,23 @@ function rankedMatches(text: string, search = false) {
     if (id) scores.set(id, strength.emoji * 100);
   }
   if (term) {
-    const index = getKeywords();
+    const { index, tags } = getKeywords();
+    const prefixOnly = term.length < 3 && !eastern.test(term);
     function match(word: string) {
       const candidates = index.get(word);
-      if (!candidates) return;
-      for (const { id, weight } of candidates) {
-        const score = weight * 100 + (word === term ? 40 : 0) + Math.min(word.length, 32);
-        scores.set(id, Math.max(score, scores.get(id) ?? 0));
+      const bonus = (word === term ? 40 : 0) + Math.min(word.length, 32);
+      if (candidates) {
+        for (const { id, weight } of candidates) {
+          scores.set(id, Math.max(weight * 100 + bonus, scores.get(id) ?? 0));
+        }
+      }
+      const tagged = tags.get(word);
+      if (!tagged) return;
+      if (!candidates && tagged.length === 1 && word.length >= (eastern.test(word) ? 2 : 4) && !ambiguousTags.has(word)) {
+        const id = tagged[0];
+        scores.set(id, Math.max(strength.keyword * 100 + bonus, scores.get(id) ?? 0));
+      } else if (search && word === term && !(prefixOnly && candidates)) {
+        for (const id of tagged) if (!scores.has(id)) scores.set(id, strength.tag * 100);
       }
     }
     match(term);
@@ -237,23 +267,12 @@ function rankedMatches(text: string, search = false) {
         for (let length = 2; length <= Math.min(12, word.length - offset); length++) match(word.slice(offset, offset + length));
       }
     }
-    const prefixOnly = term.length < 3 && !eastern.test(term);
-    const includePartial = search && !(prefixOnly && scores.size);
-    if (includePartial || (!scores.size && term.length > 1)) {
+    if (search && !(prefixOnly && scores.size)) {
       const catalog = getFluentCatalog();
-      const exact = `|${term}|`;
-      let tagMatches = 0;
       for (const id of fluentIds) {
-        const { tags } = catalog[id];
         if (scores.has(id)) continue;
-        if (tags.includes(exact)) {
-          scores.set(id, strength.tag * 100);
-          tagMatches++;
-        } else if (search && tags.includes(prefixOnly ? `|${term}` : term)) scores.set(id, strength.tag);
+        if (catalog[id].tags.includes(prefixOnly ? `|${term}` : term)) scores.set(id, strength.tag);
       }
-      if (!search && tagMatches > 1) scores.clear();
-    }
-    if (includePartial) {
       for (const [word, candidates] of index) {
         if (prefixOnly ? !word.startsWith(term) : !word.includes(term)) continue;
         for (const { id, weight } of candidates) {
@@ -265,7 +284,20 @@ function rankedMatches(text: string, search = false) {
   return [...scores].sort((first, second) => second[1] - first[1]);
 }
 
-const fallbackBranches = ["calendar", "coffee", "plane", "satchel", "camera", "sprout"] as const;
+const stationery = [
+  "fluent-bookmark", "fluent-pencil", "fluent-notebook", "fluent-pushpin", "fluent-crayon",
+  "fluent-memo", "fluent-fountain-pen", "fluent-bookmark-tabs", "fluent-open-file-folder",
+] as const satisfies readonly ThemeIllustrationId[];
+
+const relatedSubjects: readonly ThemeIllustrationId[][] = [
+  ["fluent-person-running", "fluent-running-shoe", "fluent-stopwatch", "fluent-person-biking", "fluent-person-swimming", "medal"],
+  ["fluent-person-lifting-weights", "fluent-flexed-biceps", "fluent-stopwatch", "fluent-person-running", "fluent-person-in-lotus-position", "heart"],
+  ["calendar", "fluent-tear-off-calendar", "clock", "checklist", "fluent-alarm-clock", "fluent-spiral-notepad"],
+  ["chart", "fluent-chart-increasing", "fluent-chart-decreasing", "search", "target", "checklist"],
+  ["fluent-robot", "fluent-brain", "fluent-technologist", "laptop", "fluent-gear", "fluent-desktop-computer"],
+  ["fluent-dna", "fluent-microscope", "fluent-scientist", "fluent-test-tube", "fluent-atom-symbol"],
+  ["fluent-school", "fluent-graduation-cap", "book", "fluent-notebook", "fluent-backpack", "fluent-pencil"],
+];
 
 export function searchIllustrations(query: string, category?: string): readonly ThemeIllustrationId[] {
   const results = query.trim() ? rankedMatches(query, true).map(([id]) => id) : THEME_ILLUSTRATION_IDS;
@@ -273,8 +305,7 @@ export function searchIllustrations(query: string, category?: string): readonly 
   return results.filter(id => (isFluentIllustration(id) ? getFluentCatalog()[id].category : "journal") === category);
 }
 
-export function suggestIllustration(topic: MindmapTopic, branchIndex?: number): ThemeIllustrationId {
-  const matches = rankedMatches(richTextToPlainText(topic.title));
+function matchSubject(topic: MindmapTopic, matches: ReturnType<typeof rankedMatches>): ThemeIllustrationId | undefined {
   const title = matches[0];
   if (title && topic.illustrationHint && matches.some(([id, score]) =>
     id === topic.illustrationHint && Math.floor(score / 100) === Math.floor(title[1] / 100))) return topic.illustrationHint;
@@ -287,12 +318,55 @@ export function suggestIllustration(topic: MindmapTopic, branchIndex?: number): 
     const votes = new Map<ThemeIllustrationId, number>();
     for (const child of sample) {
       const match = rankedMatches(richTextToPlainText(child.title))[0];
-      if (!match || match[1] < strength.literal * 100) continue;
+      if (!match || match[1] < strength.keyword * 100) continue;
       const count = (votes.get(match[0]) ?? 0) + 1;
       if (count > sample.length / 2) return match[0];
       votes.set(match[0], count);
     }
   }
-  if (title) return title[0];
-  return branchIndex === undefined ? "sketchbook" : fallbackBranches[branchIndex % fallbackBranches.length];
+  return title?.[0];
+}
+
+function pickArtwork(topic: MindmapTopic, branchIndex?: number) {
+  const text = richTextToPlainText(topic.title);
+  const matches = rankedMatches(text);
+  const subject = matchSubject(topic, matches);
+  const suggested = subject ?? (branchIndex === undefined ? "sketchbook" : stationery[(fnv1aSeed(normalize(text)) >>> 1) % stationery.length]);
+  return { suggested, matches, isFallback: !subject };
+}
+
+export function suggestIllustration(topic: MindmapTopic, branchIndex?: number): ThemeIllustrationId {
+  return pickArtwork(topic, branchIndex).suggested;
+}
+
+export function getIllustrationSuggestions(topic: MindmapTopic, branchIndex?: number) {
+  const { suggested, matches, isFallback } = pickArtwork(topic, branchIndex);
+  const related = new Set<ThemeIllustrationId>();
+  if (topic.illustrationHint) related.add(topic.illustrationHint);
+  for (const [id, score] of matches) if (score >= strength.alias * 100) related.add(id);
+  const context = [topic.subtitle, ...(topic.labels ?? []), ...topic.children.slice(0, 8).map(child => richTextToPlainText(child.title))];
+  for (const text of context) {
+    if (!text) continue;
+    const match = rankedMatches(text)[0];
+    if (match && match[1] >= strength.literal * 100) related.add(match[0]);
+  }
+  const groups = isFallback ? [stationery] : relatedSubjects.filter(group => group.includes(suggested));
+  const options = groups.length ? groups.flat() : relatedByTag(suggested);
+  for (const id of options) related.add(id);
+  related.delete(suggested);
+  return { suggested, isFallback, related: [...related].slice(0, 12) };
+}
+
+function relatedByTag(suggested: ThemeIllustrationId) {
+  const { tags } = getKeywords();
+  const terms = isFluentIllustration(suggested)
+    ? getFluentCatalog()[suggested].tags.split("|")
+    : [...Object.values(library[suggested].labels), ...library[suggested].aliases.split("|")].map(normalize);
+  const affinity = new Map<ThemeIllustrationId, number>();
+  for (const word of new Set(terms)) {
+    const ids = tags.get(word);
+    if (!ids || ids.length > 24 || ambiguousTags.has(word)) continue;
+    for (const id of ids) affinity.set(id, (affinity.get(id) ?? 0) + 1 / ids.length);
+  }
+  return [...affinity].filter(([, score]) => score >= 0.6).sort((first, second) => second[1] - first[1]).map(([id]) => id);
 }

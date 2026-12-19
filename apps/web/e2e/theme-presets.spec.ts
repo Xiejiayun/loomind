@@ -127,6 +127,53 @@ test("one illustrated preset supports mixed artwork, non-destructive preview and
   await expect.poll(async () => (await sandboxDraft(page))?.sheets[0].rootTopic.children[0].illustrationId).toBeUndefined();
 });
 
+test("switches an existing training map to relevant art and edits only the tapped illustration", async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 860 });
+  const titles = ["每周课表", "四周有氧进阶", "全身力量动作", "冬季天气预案", "周末复盘与调档"];
+  const root = createTopic("root", "冬季四周体能训练", { children: titles.map((title, index) => createTopic(`branch-${index}`, title)) });
+  const doc = createDocument([createSheet("training", "Training", root)]);
+  await page.addInitScript(draft => {
+    if (!localStorage.getItem("loomind:sandbox-draft:v1")) localStorage.setItem("loomind:sandbox-draft:v1", JSON.stringify(draft));
+  }, doc);
+  await useLocalFixtures(page);
+  await page.goto("/sandbox");
+  const dialog = await openStudio(page);
+  const selector = dialog.getByRole("combobox", { name: "Topic to illustrate" });
+  const apply = dialog.getByRole("button", { name: "Apply theme" });
+  await dialog.getByRole("button", { name: /Illustrated Journal/ }).click();
+  await dialog.locator('[data-art-topic="branch-3"]').tap();
+  await expect(selector).toHaveValue("branch-3");
+  await expect(dialog.getByRole("button", { name: /Auto · Cloud with snow/ })).toHaveAttribute("aria-pressed", "true");
+  await apply.click();
+  const ids = ["fluent-person-lifting-weights", "calendar", "fluent-person-running", "fluent-flexed-biceps", "fluent-cloud-with-snow", "chart"];
+  const topics = [root, ...root.children];
+  for (const [index, id] of ids.entries()) {
+    await expect(page.locator(`[data-topic-id="${topics[index].id}"] [data-theme-illustration="${id}"]`)).toBeVisible();
+  }
+  const openCardio = page.getByRole("button", { name: /Change illustration · 四周有氧进阶/ });
+  await openCardio.tap();
+  await expect(selector).toHaveValue("branch-1");
+  const shoe = dialog.getByRole("button", { name: "Running shoe", exact: true });
+  await expect(shoe).toBeInViewport();
+  await shoe.click();
+  await expect(shoe).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(openCardio.locator("img")).toHaveAttribute("data-theme-illustration", "fluent-person-running");
+  await openCardio.press("Space");
+  await expect(selector).toHaveValue("branch-1");
+  await shoe.click();
+  await apply.click();
+  await expect.poll(async () => (await sandboxDraft(page))?.sheets[0].rootTopic.children[1].illustrationId).toBe("fluent-running-shoe");
+  await page.reload();
+  await expect(openCardio.locator("img")).toHaveAttribute("data-theme-illustration", "fluent-running-shoe");
+  await expect(page.locator('[data-theme-illustration="fluent-flexed-biceps"]')).toBeVisible();
+  await openCardio.press("Enter");
+  await dialog.getByRole("button", { name: /Auto · Person running/ }).click();
+  await apply.click();
+  await expect(openCardio.locator("img")).toHaveAttribute("data-theme-illustration", "fluent-person-running");
+  await expect(page.getByRole("application").getByRole("treeitem")).toHaveCount(6);
+});
+
 test("matches streamed journal hints and topic titles in a single generation request", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await useLocalFixtures(page, true);
@@ -185,8 +232,8 @@ test("browses the local vector collection by category, searches in another langu
   await expect.poll(async () => (await sandboxDraft(page)).sheets[0].rootTopic.illustrationId).toBe("fluent-panda");
   await page.reload();
   await expect(page.locator('[data-theme-illustration="fluent-panda"]')).toBeVisible();
-  await openStudio(page);
-  await dialog.getByRole("tab", { name: "Artwork" }).click();
+  await page.locator('[data-theme-illustration="fluent-panda"]').tap();
+  await expect(dialog.getByRole("tab", { name: "Artwork" })).toHaveAttribute("aria-selected", "true");
   await expect(art.getByRole("button", { name: "Panda", exact: true })).toHaveAttribute("aria-pressed", "true");
   await art.getByRole("searchbox").fill("🧬");
   await expect(art.getByRole("button")).toHaveCount(1);
@@ -195,6 +242,16 @@ test("browses the local vector collection by category, searches in another langu
   await dialog.getByRole("button", { name: "Apply theme" }).click();
   await expect(page.locator('[data-theme-illustration="fluent-dna"]')).toBeVisible();
   await expect.poll(async () => (await sandboxDraft(page)).sheets[0].rootTopic.illustrationId).toBeUndefined();
+  await page.getByRole("button", { name: /Change illustration · 世代相传/ }).tap();
+  await dialog.getByRole("button", { name: "No art" }).click();
+  await dialog.getByRole("button", { name: "Apply theme" }).click();
+  await expect(page.locator('[data-theme-illustration="fluent-dna"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Format", exact: true }).click();
+  await page.getByRole("button", { name: "Artwork", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "No art" })).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByRole("button", { name: "Auto · DNA" }).click();
+  await dialog.getByRole("button", { name: "Apply theme" }).click();
+  await expect(page.locator('[data-theme-illustration="fluent-dna"]')).toBeVisible();
 });
 
 test.describe("journal template on desktop", () => {

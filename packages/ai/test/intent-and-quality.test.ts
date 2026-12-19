@@ -4,6 +4,7 @@ import {
   createDocument,
   createSheet,
   createTopic,
+  JOURNAL_THEME,
   LocalImmerSyncAdapter,
   richTextToPlainText,
 } from "@loomind/core";
@@ -258,6 +259,22 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     ]);
     adapter.undo();
     expect(adapter.getDocument()).toEqual(doc);
+  });
+
+  it("retains suggestions on an ordinary map without changing the theme until the user enables illustrations", () => {
+    const doc = createDocument([createSheet("s1", "Draft", createTopic("root", "Draft"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    reconcileStreamingTree(adapter, "s1", "root", {
+      title: "Plan A", illustrationHint: "🏊", children: [{ title: "Part 1", illustrationHint: "🥽" }],
+    }, "plan");
+    const result = adapter.getDocument();
+    const child = result.sheets[0].rootTopic.children[0];
+    expect(result.theme).toEqual(doc.theme);
+    expect(computeSheetLayout(result).nodes.get(child.id)?.illustration).toBeUndefined();
+    adapter.applyCommand({ type: "theme/set", sheetId: "s1", patch: JOURNAL_THEME });
+    const { nodes } = computeSheetLayout(adapter.getDocument());
+    expect(nodes.get("root")?.illustration).toBe("fluent-person-swimming");
+    expect(nodes.get(child.id)?.illustration).toBe("fluent-goggles");
   });
 
   it("never overwrites hidden or pinned art and prunes only the automatic hint on a final correction", () => {

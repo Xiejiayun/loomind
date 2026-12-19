@@ -140,6 +140,7 @@ interface FormatPanelProps {
   isDark: boolean;
   appearance?: "light" | "dark";
   onOpenThemeStudio: () => void;
+  onOpenArtwork: (topicId: string) => void;
 }
 
 export const FormatPanel: React.FC<FormatPanelProps> = (props) => {
@@ -150,7 +151,7 @@ export const FormatPanel: React.FC<FormatPanelProps> = (props) => {
   return <FormatPanelContent {...props} />;
 };
 
-const FormatPanelContent: React.FC<FormatPanelProps> = ({ isDark, appearance, onOpenThemeStudio }) => {
+const FormatPanelContent: React.FC<FormatPanelProps> = ({ isDark, appearance, onOpenThemeStudio, onOpenArtwork }) => {
   const doc = useMindmapStore((s) => s.doc);
   const selectedTopicIds = useMindmapStore((s) => s.selectedTopicIds);
   const styleClipboard = useMindmapStore((s) => s.styleClipboard);
@@ -562,6 +563,12 @@ const FormatPanelContent: React.FC<FormatPanelProps> = ({ isDark, appearance, on
                 <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${theme.showIllustrations !== false ? switchOnCls : switchOffCls}`}>
                   <span className={`absolute top-0.5 left-0.5 size-4 rounded-full shadow-xs transition-transform ${switchThumbCls(theme.showIllustrations !== false)}`} />
                 </span>
+              </button>
+            )}
+            {getSkeleton(theme.skeletonId).illustrations && theme.showIllustrations !== false && (
+              <button type="button" aria-haspopup="dialog" onClick={() => onOpenArtwork(primaryId)}
+                className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] px-3 text-left font-medium hover:border-[var(--lm-iris)]">
+                {t.format.studio.artwork}<ArrowUpRight aria-hidden="true" className="size-4" />
               </button>
             )}
           </div>

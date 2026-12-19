@@ -431,8 +431,10 @@ const MindmapEditorInner: React.FC<
     : getThemePalette(applyThemePatch(doc.theme, activeSheet.theme)).isDark;
 
   const [cmdkOpen, setCmdkOpen] = useState(false);
-  const [studioOpen, setStudioOpen] = useState(false);
-  const openThemeStudio = useCallback(() => setStudioOpen(true), []);
+  const [studio, setStudio] = useState<{ artTopicId?: string } | null>(null);
+  const openThemeStudio = useCallback(() => setStudio({}), []);
+  const openArtwork = useCallback((artTopicId: string) => setStudio({ artTopicId }), []);
+  const closeStudio = useCallback(() => setStudio(null), []);
   const [fileAction, setFileAction] = useState<"import" | "export" | null>(null);
   const [deliverySnapshot, setDeliverySnapshot] = useState<DeliverableSnapshot | null>(() => initialDecisionBriefOpen
     ? captureDecisionBriefSnapshot(doc, { mapId }, getSavedDocumentRevision) : null);
@@ -1259,6 +1261,7 @@ const MindmapEditorInner: React.FC<
                   onOpenEvidence={handleOpenEvidence}
                   onPlayVideo={enableVideoPreview ? handlePlayVideo : undefined}
                   onOpenNote={readOnly ? undefined : handleOpenNoteModal}
+                  onOpenArtwork={readOnly ? undefined : openArtwork}
                   onRunTopicAiAction={readOnly ? undefined : handleRunTopicAiAction}
                   onNavigateCrossMapHref={onNavigateCrossMapHref}
                   onOpenContextMenu={handleOpenContextMenu}
@@ -1306,7 +1309,7 @@ const MindmapEditorInner: React.FC<
 
         {showFormatPanel && (
           <EditorErrorBoundary label={t.toolbar.format}>
-            <LazyFormatPanel isDark={isDark} appearance={chromeTheme} onOpenThemeStudio={openThemeStudio} />
+            <LazyFormatPanel isDark={isDark} appearance={chromeTheme} onOpenThemeStudio={openThemeStudio} onOpenArtwork={openArtwork} />
           </EditorErrorBoundary>
         )}
       </div>
@@ -1342,11 +1345,11 @@ const MindmapEditorInner: React.FC<
           />
         </EditorErrorBoundary>
       )}
-      {studioOpen && !readOnly && (
-        <EditorErrorBoundary label={t.format.studio.title} overlay onClose={() => setStudioOpen(false)}>
+      {studio && !readOnly && (
+        <EditorErrorBoundary label={t.format.studio.title} overlay onClose={closeStudio}>
           <LazyThemeStudio key={activeSheet.id} measurer={measurer} isDark={isDark} appearance={chromeTheme}
-            onClose={() => setStudioOpen(false)} onApplied={() => {
-              setStudioOpen(false);
+            initialArtTopicId={studio.artTopicId} onClose={closeStudio} onApplied={() => {
+              closeStudio();
               if (formatCoversLeft) setFormatPanelOpen(false);
             }} />
         </EditorErrorBoundary>

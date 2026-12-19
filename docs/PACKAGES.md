@@ -58,7 +58,9 @@ const svg = serializeToSvg(doc);
 
 `illustrated-journal` 共享 `THEME_ILLUSTRATION_IDS` 中的 1,133 张本地矢量插画：36 张原有手绘和 1,097 张从 [Microsoft Fluent Emoji Flat](https://icon-sets.iconify.design/fluent-emoji-flat/) 筛选的素材。`getIllustrationCategories(locale)` 返回 9 个分类的 ID 和名称，`searchIllustrations(query, category?)` 支持 10 种语言的名称、关键词和 Emoji，空查询返回全部或该分类的所有素材。`getIllustrationLabel(id, locale)` 返回本地化名称，`themeIllustrationSrc(id, central)` 返回适合中心或分支的 SVG 数据地址。编辑器每次展示 48 张。
 
-`suggestIllustration(topic, branchIndex)` 为中心（不传下标）和一级分支选图。标题中明确的题材优先于“计划”等泛词。生成插画手账时，模型可在同一次响应里用 `illustrationHint` 提供单个 Emoji。`@loomind/ai` 通过 `illustrationFromEmoji(value)` 将其转换为已知的本地素材 ID，再存入 `MindmapTopic.illustrationHint`；未知值和深层提示会被忽略。标题有歧义时可由提示消歧，信息不足时还会参考副标题、标签和直接子节点的共同题材。均未命中时使用手账封面或按分支顺序轮换的默认图。修改标题文字会清除旧提示，改配色不会重选插画。
+`suggestIllustration(topic, branchIndex)` 为中心（不传下标）和一级分支选图。下标只用于区分节点层级，不决定配图。标题会匹配多语言名称、同义词和低歧义的素材关键词，明确题材优先于“计划”等泛词。例如“每周课表”匹配日历，“四周有氧进阶”匹配跑步者。标题不明确时参考生成提示、副标题、标签和直接子节点的共同题材。仍无匹配时，中心使用手账封面，分支按标题稳定选择文具装饰。`getIllustrationSuggestions(topic, branchIndex)` 还返回 `isFallback` 标识及 `related` 候选，`suggested` 与单图接口一致。重排分支或改配色不会使插画按位置轮换。
+
+生成任意风格的导图时，模型可以在同一次响应里用 `illustrationHint` 提供单个 Emoji。`@loomind/ai` 通过 `illustrationFromEmoji(value)` 将其转换为已知的本地素材 ID，再存入 `MindmapTopic.illustrationHint`；未知值和深层提示会被忽略。提示不会改变主题，切换到插画手账后才展示配图。修改标题文字会清除旧提示。编辑时可直接点击画布上的插画，或从格式面板打开插画库，在预览中切换节点；生成过程中也可手选已显示的插画。
 
 用 `{ type: "topic/setIllustration", sheetId, topicId, illustrationId: "coffee" }` 为中心或一级分支指定插画；传 `"none"` 单独隐藏，省略 `illustrationId` 恢复自动。用户图片或贴纸始终优先，自动提示不会覆盖手选或隐藏。`showIllustrations: false` 隐藏插画和纸纹，不删除已指定的素材。备份与 Loomind 的 XMind 扩展仅记录手选和提示 ID，不往 `doc.assets` 写入图片。SVG 内嵌矢量，透明背景导出不带纸纹。编辑器的主题工坊仅在应用时提交，可同时撤销配色和插画更改；本机收藏只保存主题配置，不包含节点或文档内容。
 

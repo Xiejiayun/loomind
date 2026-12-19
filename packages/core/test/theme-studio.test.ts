@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyThemePatch, BLOCK_PRINT_THEME, compositeHexOverBg, computeSheetLayout, createDocument, createRichText,
-  createSheet, createThemeCommand, createTopic, exportToXMind, getIllustrationCategories, getIllustrationLabel, getLocale, getSkeleton,
+  createSheet, createThemeCommand, createTopic, exportToXMind, getIllustrationCategories, getIllustrationLabel, getIllustrationSuggestions, getLocale, getSkeleton,
   getTemplate, getTemplateInfo, getThemePalette, getThemePaper, importFromXMind, importLoomindBackup, JOURNAL_THEME,
   illustrationFromEmoji, isSafeSvgContent, LayoutEngine, LocalImmerSyncAdapter, MindmapDocumentSchema, PALETTE_IDS, relativeLuminance, richTextToPlainText,
   safeParseMindmapDocument, searchIllustrations, serializeToSvg, setLocale, SKELETON_IDS, suggestIllustration, SUPPORTED_LOCALES,
@@ -39,6 +39,67 @@ describe("shared illustration library", () => {
     expect(doc.assets).toEqual({});
   });
 
+  it("illustrates existing training maps by content, not by a rotating branch position", () => {
+    const titles = ["冬季四周体能训练", "每周课表", "四周有氧进阶", "全身力量动作", "冬季天气预案", "周末复盘与调档"];
+    const topics = titles.map((title, index) => createTopic(`topic-${index}`, title));
+    const [root, ...branches] = topics;
+    root.children = branches;
+    const original = createDocument([createSheet("training", "Training", root)]);
+    const expected = ["fluent-person-lifting-weights", "calendar", "fluent-person-running", "fluent-flexed-biceps", "fluent-cloud-with-snow", "chart"];
+    expect(computeSheetLayout(original).nodes.get(root.id)?.illustration).toBeUndefined();
+    const doc = { ...original, theme: JOURNAL_THEME };
+    for (const children of [branches, [...branches].reverse()]) {
+      root.children = children;
+      const { nodes } = computeSheetLayout(doc);
+      expect(topics.map(topic => nodes.get(topic.id)?.illustration)).toEqual(expected);
+    }
+    expect(titles.map(title => searchIllustrations(title)[0])).toEqual(expected);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const target = { sheetId: "training", topicId: branches[1].id };
+    adapter.applyCommand({ type: "topic/setIllustration", ...target, illustrationId: "fluent-running-shoe" });
+    expect(computeSheetLayout(adapter.getDocument()).nodes.get(target.topicId)?.illustration).toBe("fluent-running-shoe");
+    adapter.applyCommand({ type: "topic/setIllustration", ...target });
+    expect(computeSheetLayout(adapter.getDocument()).nodes.get(target.topicId)?.illustration).toBe("fluent-person-running");
+  });
+
+  it("keeps neutral art for unknown subjects stable across reordering and ignores noisy emoji tags", () => {
+    const topic = createTopic("branch", "QXZ 429");
+    const art = suggestIllustration(topic, 0);
+    expect(getIllustrationSuggestions(topic, 0)).toMatchObject({ suggested: art, isFallback: true });
+    expect([1, 2, 3, 7, 12].map(index => suggestIllustration(topic, index))).toEqual(Array(5).fill(art));
+    expect(["calendar", "coffee", "plane", "satchel", "camera", "sprout"]).not.toContain(art);
+    for (const title of ["中心主题", "周末", "Workspace steam framework"]) {
+      expect(suggestIllustration(createTopic("root", title))).toBe("sketchbook");
+    }
+  });
+
+  it("offers alternatives from the branch and related subjects instead of a fixed featured shelf", () => {
+    const cardio = createTopic("running", "四周有氧进阶", { children: [createTopic("details", "游泳"), createTopic("rest", "睡眠")] });
+    const running = getIllustrationSuggestions(cardio, 3);
+    expect(running.suggested).toBe("fluent-person-running");
+    expect(running.isFallback).toBe(false);
+    expect(running.related).toEqual(expect.arrayContaining(["fluent-running-shoe", "fluent-person-swimming", "fluent-person-in-bed"]));
+    expect(new Set([running.suggested, ...running.related]).size).toBe(running.related.length + 1);
+    const weather = getIllustrationSuggestions(createTopic("weather", "冬季天气预案"), 3);
+    expect(weather.related).toContain("fluent-snowflake");
+    expect(weather.related).not.toContain("fluent-running-shoe");
+    expect(getIllustrationSuggestions(createTopic("dogs", "狗狗")).related).toContain("fluent-dog-face");
+  });
+
+  it("keeps incidental terms in training steps out of the suggested artwork", () => {
+    const cardio = createTopic("running", "四周有氧进阶", {
+      children: [createTopic("first", "第 1 周 · 找到节奏"), createTopic("last", "第 4 周 · 回顾调整")],
+    });
+    const { related } = getIllustrationSuggestions(cardio, 1);
+    expect(related[0]).toBe("fluent-running-shoe");
+    expect(related).not.toContain("fluent-long-drum");
+    expect(related).not.toContain("chart");
+    for (const term of ["节奏", "節奏"]) {
+      expect(getIllustrationSuggestions(createTopic("step", term), 1).isFallback).toBe(true);
+      expect(searchIllustrations(term)).toContain("fluent-long-drum");
+    }
+  });
+
   it.each([
     ["拍照计划", "camera"], ["学习计划", "book"], ["露营清单", "tent"], ["預算計畫", "coins"],
     ["Planning a trip", "plane"], ["Photography schedule", "camera"], ["計畫觀星", "saturn"], ["下周计划", "calendar"],
@@ -48,6 +109,10 @@ describe("shared illustration library", () => {
     ["🏃🏽 晨间计划", "fluent-person-running"], ["Mental health", "fluent-brain"], ["医学课程", "fluent-stethoscope"],
     ["用户体验设计", "fluent-speech-balloon"], ["市场营销策略", "fluent-megaphone"], ["教師培訓", "fluent-school"],
     ["👩🏽‍🔬 科学课", "fluent-scientist"], ["Climate change", "fluent-thermometer"], ["猫咪成长日记", "fluent-cat"],
+    ["心肺耐力", "fluent-person-running"], ["Cardio progression", "fluent-person-running"], ["力量訓練", "fluent-person-lifting-weights"],
+    ["每週課表", "calendar"], ["Winter weather forecast", "fluent-cloud-with-snow"], ["Weekly retrospective", "chart"],
+    ["拳击入门计划", "fluent-boxing-glove"], ["硬拉动作要点", "fluent-person-lifting-weights"], ["手工意面制作计划", "fluent-spaghetti"],
+    ["Snorkeling essentials", "fluent-diving-mask"], ["晨间瑜伽计划", "fluent-person-in-lotus-position"],
   ])("prioritizes the subject over generic planning terms in %s", (title, expected) => {
     expect(suggestIllustration(createTopic("title", title))).toBe(expected);
     expect(searchIllustrations(title)[0]).toBe(expected);

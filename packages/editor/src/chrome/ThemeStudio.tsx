@@ -18,6 +18,7 @@ interface ThemeStudioProps {
   measurer: TextMeasurer;
   isDark: boolean;
   appearance?: "dark" | "light";
+  initialArtTopicId?: string;
   onClose: () => void;
   onApplied: () => void;
 }
@@ -68,7 +69,7 @@ function ThemeLibrary({ selected, appearance, favorites, onSelect }: {
   );
 }
 
-export function ThemeStudio({ measurer, isDark, appearance, onClose, onApplied }: ThemeStudioProps) {
+export function ThemeStudio({ measurer, isDark, appearance, initialArtTopicId, onClose, onApplied }: ThemeStudioProps) {
   const { t, locale } = useEditorI18n();
   const text = t.format.studio;
   const doc = useMindmapStore(state => state.doc);
@@ -76,8 +77,8 @@ export function ThemeStudio({ measurer, isDark, appearance, onClose, onApplied }
   const dispatch = useMindmapStore(state => state.dispatch);
   const sheet = doc.sheets.find(item => item.id === doc.activeSheetId) ?? doc.sheets[0];
   const opener = useRef<HTMLElement | null>(null);
-  const [tab, setTab] = useState("library");
-  const [artTopic, setArtTopic] = useState(() => sheet.rootTopic.children.find(item => item.id === selectedId)?.id ?? sheet.rootTopic.id);
+  const [tab, setTab] = useState(initialArtTopicId ? "art" : "library");
+  const [artTopic, setArtTopic] = useState(() => sheet.rootTopic.children.find(item => item.id === (initialArtTopicId ?? selectedId))?.id ?? sheet.rootTopic.id);
   const [patch, setPatch] = useState<Partial<MindmapThemeConfig> | null>(null);
   const [edits, setEdits] = useState(() => new Map<string, MindmapTopic["illustrationId"]>());
   const [allSheets, setAllSheets] = useState(false);
@@ -170,8 +171,8 @@ export function ThemeStudio({ measurer, isDark, appearance, onClose, onApplied }
           <div className="lm-studio-body">
             <section className="lm-studio-stage">
               <ThemeMapPreview doc={original ? doc : previewDoc} measurer={measurer} theme={visible} appearance={appearance}
-                original={original} onCompare={setOriginal} onSelectTopic={setArtTopic}
-                editingTopic={tab === "art" && artEnabled && !original ? artTopic : undefined} />
+                original={original} onCompare={setOriginal} editingTopic={tab === "art" ? artTopic : undefined}
+                onSelectTopic={artEnabled && !original ? id => { setArtTopic(id); setTab("art"); } : undefined} />
               <div className="lm-studio-caption">
                 <div className="min-w-0" aria-live="polite" aria-atomic="true">
                   <div className="truncate font-semibold">{info.name} · {getPaletteLabel(visible.paletteId, locale)}</div>

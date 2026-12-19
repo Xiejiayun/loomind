@@ -127,6 +127,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     themePresets: "Temas prediseñados",
     studio: {
       artwork: "Dibujos", artTopic: "Tema que ilustrar", autoArt: "Auto", noArt: "Sin dibujo", enableArt: "Usar el diario ilustrado con estos colores",
+      changeArt: "Cambiar ilustración", defaultArt: "Adorno predeterminado",
       occupied: "La imagen o pegatina de este tema tiene prioridad.", previousTopic: "Tema anterior", nextTopic: "Tema siguiente",
       searchArt: "Buscar dibujos", artCategory: "Categoría de dibujos", moreArt: "Ver más",
       title: "Estudio de temas", browse: "Biblioteca", customize: "Personalizar", original: "Original", preview: "Vista previa", apply: "Aplicar tema", reset: "Restablecer",

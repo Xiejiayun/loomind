@@ -127,6 +127,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     themePresets: "Designvorlagen",
     studio: {
       artwork: "Bilder", artTopic: "Bild für Thema", autoArt: "Automatisch", noArt: "Kein Bild", enableArt: "Illustriertes Tagebuch mit diesen Farben verwenden",
+      changeArt: "Illustration ändern", defaultArt: "Standardmotiv",
       occupied: "Das vorhandene Bild oder der Sticker hat Vorrang.", previousTopic: "Vorheriges Thema", nextTopic: "Nächstes Thema",
       searchArt: "Bilder suchen", artCategory: "Bildkategorie", moreArt: "Mehr anzeigen",
       title: "Designstudio", browse: "Bibliothek", customize: "Anpassen", original: "Original", preview: "Vorschau", apply: "Übernehmen", reset: "Zurücksetzen",

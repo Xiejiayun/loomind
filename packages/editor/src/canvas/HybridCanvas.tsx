@@ -97,6 +97,7 @@ export interface HybridCanvasProps {
   onOpenEvidence?: (topicId: string) => void;
   onPlayVideo?: (video: { videoId: string; startSeconds: number; title?: string; topicId?: string }, opener?: HTMLElement | null) => void;
   onOpenNote?: (topicId: string) => void;
+  onOpenArtwork?: (topicId: string) => void;
   onRunTopicAiAction?: (topicId: string, action: NodeAiActionKind) => void;
   onNavigateCrossMapHref?: (mapId: string, topicId: string) => void;
   onOpenContextMenu?: (topicId: string, pos: { x: number; y: number }) => void;
@@ -141,6 +142,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   onOpenEvidence,
   onPlayVideo,
   onOpenNote,
+  onOpenArtwork,
   onRunTopicAiAction,
   onNavigateCrossMapHref,
   onOpenContextMenu,
@@ -1705,6 +1707,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
           onPlayVideo={onPlayVideo}
           onOpenEvidence={onOpenEvidence}
           onOpenNote={onOpenNote}
+          onOpenArtwork={connectSourceId || drillRootId || pitchMode || editingTopicId ? undefined : onOpenArtwork}
           onUpdateCallout={handleUpdateCallout}
           onStartDrag={handleStartDragTopic}
           onStartResizeWidth={handleStartResizeWidth}

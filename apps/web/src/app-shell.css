@@ -3882,10 +3882,21 @@
   .lm-composer > textarea { min-height: 92px; padding: 14px 14px 8px; }
   .lm-composer-bar { gap: 6px; padding: 8px 10px; }
   .lm-composer-shortcut { display: none; }
+  .lm-composer-submit-group, .lm-composer-submit { width: 100%; }
   .lm-composer-submit { min-height: 44px; }
-  .lm-composer-controls { flex: 1; min-width: 0; gap: 4px; }
-  .lm-chip-select { height: 34px; padding: 0 6px; }
+  .lm-composer-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; width: 100%; gap: 4px; }
+  .lm-composer-controls label { grid-column: 1 / -1; }
+  .lm-chip-select { height: auto; min-height: 44px; padding: 4px; }
   .lm-chip-select, .lm-chip-select select { min-width: 0; max-width: 100%; }
+  .lm-chip-select select { flex: 1; align-self: stretch; }
+  .lm-composer-controls .lm-composer-action-btn {
+    flex-direction: column;
+    gap: 4px;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .lm-composer-action-btn svg { width: 16px; height: 16px; }
   .lm-recent-grid { grid-template-columns: 1fr; }
   .lm-content, .lm-content-wide { padding: 64px 16px 48px; }
   .lm-library-header h1, .lm-trash-header h1 { font-size: 26px; }

@@ -1,17 +1,12 @@
 import { useMemo, useState } from "react";
 import { Ban, Check, ChevronDown, ChevronLeft, ChevronRight, Search, Sparkles } from "lucide-react";
 import {
-  getIllustrationCategories, getIllustrationLabel, richTextToPlainText, searchIllustrations, suggestIllustration,
-  themeIllustrationSrc, type MindmapTopic, type ThemeIllustrationId,
+  getIllustrationCategories, getIllustrationLabel, getIllustrationSuggestions, richTextToPlainText, searchIllustrations,
+  themeIllustrationSrc, type MindmapTopic,
 } from "@loomind/core";
 import { useEditorI18n } from "../i18n.js";
 
 const batchSize = 48;
-const featured: ThemeIllustrationId[] = [
-  "fluent-robot", "fluent-brain", "fluent-dna", "fluent-world-map", "fluent-basketball",
-  "fluent-stethoscope", "fluent-panda", "fluent-pizza", "fluent-high-speed-train", "fluent-shopping-cart",
-  "fluent-shield", "fluent-guitar",
-];
 
 interface ThemeIllustrationsProps {
   root: MindmapTopic;
@@ -31,15 +26,15 @@ export function ThemeIllustrations({ root, topicId, onSelectTopic, enabled, onEn
   const topics = [root, ...root.children];
   const index = Math.max(0, topics.findIndex(item => item.id === topicId));
   const topic = topics[index];
-  const suggested = suggestIllustration(topic, index === 0 ? undefined : index - 1);
+  const { suggested, related, isFallback } = useMemo(() => getIllustrationSuggestions(topic, index === 0 ? undefined : index - 1), [topic, index]);
   const occupied = Boolean(topic.image || topic.stickerId);
   const choice = topic.illustrationId;
-  const label = getIllustrationLabel(suggested, locale);
+  const label = isFallback ? text.defaultArt : getIllustrationLabel(suggested, locale);
   const results = useMemo(() => {
     const matches = searchIllustrations(query, category);
     if (query.trim() || category) return matches;
-    return [...new Set([suggested, ...featured, ...matches])];
-  }, [category, query, suggested]);
+    return [...new Set([suggested, ...related, ...matches])];
+  }, [category, query, suggested, related]);
   const visible = results.slice(0, limit);
   if (!category && !query.trim() && choice && choice !== "none" && !visible.includes(choice)) {
     visible.splice(1, 0, choice);
