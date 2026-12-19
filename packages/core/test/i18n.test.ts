@@ -5,12 +5,14 @@ import {
   getLocaleMeta,
   getPaletteLabel,
   getSkeletonInfo,
+  getTemplate,
   getTemplateInfo,
   isChineseLocale,
   isSupportedLocale,
   LOCALE_LIST,
   normalizeLocale,
   PALETTE_LIST,
+  richTextToPlainText,
   setLocale,
   SKELETON_LIST,
   subscribeLocale,
@@ -84,6 +86,25 @@ describe("@loomind/core i18n", () => {
     expect(normalizeLocale("ru-RU")).toBe("ru");
     expect(normalizeLocale("it-IT")).toBe("en");
     expect(normalizeLocale(undefined)).toBe("en");
+  });
+
+  it("creates the organic starter in the active locale without changing its topic identities", () => {
+    const template = getTemplate("blank-organic");
+    const titles = {
+      zh: "中心主题", "zh-TW": "中心主題", en: "Central Topic", ja: "中心トピック", ko: "중심 주제",
+      es: "Tema central", fr: "Sujet central", de: "Zentrales Thema", pt: "Tema central", ru: "Центральная тема",
+    };
+    for (const locale of SUPPORTED_LOCALES) {
+      setLocale(locale);
+      const sheet = template.create().sheets[0];
+      expect(sheet.title).toBe(titles[locale]);
+      expect(richTextToPlainText(sheet.rootTopic.title)).toBe(sheet.title);
+      const topics = sheet.rootTopic.children.flatMap(branch => [branch, ...branch.children]);
+      expect(topics.map(topic => topic.id)).toEqual(["b1", "b1-1", "b1-2", "b2", "b2-1", "b2-2", "b3", "b3-1", "b3-2", "b4"]);
+      const labels = topics.map(topic => richTextToPlainText(topic.title));
+      expect(labels.every(label => label.trim().length > 0)).toBe(true);
+      if (!getLocaleMeta(locale).cjkScript) expect(labels.join(" ")).not.toMatch(/\p{Script=Han}/u);
+    }
   });
 
   it("provides localized metadata for all palettes, skeletons, and templates across all locales", () => {
