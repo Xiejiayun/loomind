@@ -24,13 +24,14 @@ function splitSqlStatements(sql: string): string[] {
   return statements;
 }
 
-export async function applyMigrations(db: Pick<D1Database, "prepare">, from = 1, through = Infinity) {
+export async function applyMigrations(db: Pick<D1Database, "prepare" | "batch">, from = 1, through = Infinity) {
   const directory = new URL("../../migrations/", import.meta.url);
   const files = (await readdir(directory)).filter((name) => name.endsWith(".sql")).sort();
   for (const name of files) {
     const version = Number.parseInt(name, 10);
     if (version < from || version > through) continue;
     const sql = await readFile(new URL(name, directory), "utf8");
-    for (const statement of splitSqlStatements(sql)) await db.prepare(statement).run();
+    const statements = splitSqlStatements(sql).map((statement) => db.prepare(statement));
+    if (statements.length) await db.batch(statements);
   }
 }
