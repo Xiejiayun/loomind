@@ -1,4 +1,4 @@
-import { Component, Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowDown, ArrowRight, Boxes, GitBranch, Sparkles } from "lucide-react";
 import { useSession } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
@@ -197,7 +197,7 @@ function SessionRoutes({ route, theme, toggle, preference, setPreference }: { ro
     const legacyToken = route.pathname.startsWith("/invite/") ? route.pathname.slice("/invite/".length) : "";
     const token = legacyToken || route.hash.slice(1);
     return <div className="lm-theme" data-theme={theme}>
-      {notice}<InvitePage key={token} token={token} scrubLegacyPath={Boolean(legacyToken)} session={session} theme={theme} toggle={toggle}/>
+      {notice}<InvitePage key={`${session.user?.id ?? ""}:${token}`} token={token} scrubLegacyPath={Boolean(legacyToken)} session={session} theme={theme} toggle={toggle}/>
     </div>;
   }
   if (session.user) {
@@ -360,6 +360,11 @@ function InvitePage({ token, scrubLegacyPath, session, theme, toggle }: { token:
   const [invite, setInvite] = useState<InvitePreview | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   useEffect(() => {
     if (scrubLegacyPath && token) history.replaceState(null, "", `/invite#${token}`);
   }, [scrubLegacyPath, token]);
@@ -375,6 +380,7 @@ function InvitePage({ token, scrubLegacyPath, session, theme, toggle }: { token:
     setError("");
     try {
       const result = await acceptInvite(token);
+      if (!mounted.current) return;
       navigate(result.type === "mindmap" ? `/app/mindmaps/${result.id}` : spacePath(result.id), true);
     } catch (reason) { setError(reason instanceof Error ? reason.message : t.invite.joinFailed); }
     finally { setBusy(false); }
