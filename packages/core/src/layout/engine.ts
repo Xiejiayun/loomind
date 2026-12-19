@@ -673,6 +673,8 @@ export class LayoutEngine {
           !prevNode ||
           !prevTopic ||
           !topic ||
+          prevTopic.floatingPos?.x !== topic.floatingPos?.x ||
+          prevTopic.floatingPos?.y !== topic.floatingPos?.y ||
           prevTopic.edgeLabel !== topic.edgeLabel ||
           (topic.children.length > 0 && prevTopic.style?.lineWidth !== topic.style?.lineWidth) ||
           prevM.width !== nextM.width ||
