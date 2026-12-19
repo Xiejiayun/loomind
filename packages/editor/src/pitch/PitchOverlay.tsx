@@ -850,7 +850,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     const opener = imagePickerOpenerRef.current;
     imagePickerOpenerRef.current = null;
     if (restoreFocus && opener?.isConnected) {
-      requestAnimationFrame(() => opener.focus({ preventScroll: true }));
+      opener.focus({ preventScroll: true });
     }
   }, []);
   const dismissWriteBack = useCallback((restoreFocus = false) => {
