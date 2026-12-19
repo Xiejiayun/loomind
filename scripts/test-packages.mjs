@@ -28,11 +28,15 @@ try {
   writeFileSync(join(consumer, "package.json"), JSON.stringify(manifest, null, 2));
   copyFileSync(new URL("./check-installed-packages.mjs", import.meta.url), join(consumer, "check.mjs"));
   const options = { cwd: consumer, stdio: "inherit" };
-  const npmCache = process.env.LOOMIND_NPM_CACHE?.trim();
-  const installArgs = ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"];
-  if (npmCache) installArgs.push("--cache", npmCache);
-  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
-  execFileSync(npmCmd, installArgs, { ...options, shell: process.platform === "win32" });
+  const installEnv = { ...process.env };
+  const npmCache = installEnv.LOOMIND_NPM_CACHE?.trim();
+  if (npmCache) {
+    for (const key of Object.keys(installEnv)) {
+      if (key.toLowerCase() === "npm_config_cache") delete installEnv[key];
+    }
+    installEnv.npm_config_cache = npmCache;
+  }
+  execSync("npm install --ignore-scripts --no-audit --no-fund --prefer-offline", { ...options, env: installEnv });
   execSync("npm run build", options);
   const playwright = createRequire(import.meta.url).resolve("@playwright/test");
   execFileSync(process.execPath, ["check.mjs", playwright], options);
