@@ -1,4 +1,3 @@
-import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy, type PlatformProxy } from "wrangler";
@@ -8,33 +7,17 @@ import { handleDraft } from "../worker/drafts.js";
 import { DOCUMENT_FEATURES_HEADER, SOURCE_EVIDENCE_FEATURE, sourceEvidenceProjection } from "../worker/document-compatibility.js";
 import { HttpError } from "../worker/http.js";
 import { LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
+import { applyMigrations } from "./fixtures/migrations.js";
 
 const origin = "https://document-compatibility.test";
 const owner = "compatibility-owner";
 let platform: PlatformProxy<Env>;
 let env: Env;
 
-function statements(sql: string) {
-  const result: string[] = [];
-  let current = "", trigger = false;
-  for (const line of sql.split(/\r?\n/)) {
-    if (!line.trim() || line.trim().startsWith("--")) continue;
-    current += `${line}\n`;
-    if (/^CREATE\s+TRIGGER\b/i.test(current.trim())) trigger = true;
-    if (trigger ? /\bEND\s*;\s*$/i.test(line) : line.trim().endsWith(";")) {
-      result.push(current.trim().replace(/;$/, "")); current = ""; trigger = false;
-    }
-  }
-  if (current.trim()) result.push(current.trim());
-  return result;
-}
 beforeAll(async () => {
   platform = await getPlatformProxy<Env>({ configPath: fileURLToPath(new URL("./fixtures/wrangler.jsonc", import.meta.url)), persist: false, remoteBindings: false });
   env = { ...platform.env, AUTH_ORIGIN: origin };
-  const directory = new URL("../migrations/", import.meta.url);
-  for (const file of (await readdir(directory)).filter((name) => name.endsWith(".sql")).sort()) {
-    for (const sql of statements(await readFile(new URL(file, directory), "utf8"))) await env.DB.prepare(sql).run();
-  }
+  await applyMigrations(env.DB);
 }, 30_000);
 afterAll(async () => { await platform?.dispose(); });
 
