@@ -5,7 +5,7 @@ import {
   type SvgExternalImagePlacement,
   type TextMeasurer,
 } from "@loomind/core";
-import { preparePdfFonts } from "./pdf-fonts.js";
+import { preparePdfFonts, type PdfFontCache } from "./pdf-fonts.js";
 
 // Bound the output bitmap to 64 MiB of RGBA pixels, before canvas allocation.
 // Browser/device limits can be lower; encoding failures still remain retryable.
@@ -212,6 +212,7 @@ export async function exportToVectorPdf(
   layout: MindmapLayoutResult,
   filename = "mindmap.pdf",
   measurer?: TextMeasurer,
+  fontCache?: PdfFontCache,
 ): Promise<void> {
   const [{ jsPDF }, { svg2pdf }] = await Promise.all([
     import("jspdf"),
@@ -231,7 +232,7 @@ export async function exportToVectorPdf(
     compress: true,
   });
 
-  await preparePdfFonts(svgEl, pdf);
+  await preparePdfFonts(svgEl, pdf, fontCache);
   await svg2pdf(svgEl, pdf, { x: 0, y: 0, width, height });
   pdf.save(filename);
 }
