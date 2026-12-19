@@ -412,6 +412,7 @@ export interface EditorMessages {
     code: string;
     highlight: string;
     clearFormatting: string;
+    plainTextOnly: string;
     unsupportedImageMime: string;
     deleteImage: string;
     imageTooLarge: string;

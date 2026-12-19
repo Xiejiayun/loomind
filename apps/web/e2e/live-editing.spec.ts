@@ -68,9 +68,10 @@ async function expectBranchConnectors(page: Page, attached: boolean) {
   }
 }
 
-async function rename(page: Page, from: string, to: string) {
+async function rename(page: Page, from: string, to: string, { offline = false } = {}) {
   await topic(page, from).dblclick();
-  const field = page.locator(".ProseMirror[contenteditable=true]");
+  const richEditor = page.locator(".ProseMirror[contenteditable=true]");
+  const field = offline ? richEditor.or(page.getByRole("textbox", { name: "Plain text only", exact: true })) : richEditor;
   await field.fill(to);
   await field.press("Enter");
 }
@@ -194,7 +195,8 @@ test("a late editor retries unacknowledged frames without another edit and syncs
 
 test("offline edits survive reconnect after the server's saved delta log is pruned", async ({ team: { author, reviewer, mapApi, reopen }, cloud }) => {
   await reviewer.context().setOffline(true);
-  await rename(reviewer, "Delivery", "Offline decision");
+  await rename(reviewer, "Delivery", "Offline decision", { offline: true });
+  await expect(topic(reviewer, "Offline decision")).toBeVisible();
   await Promise.all([savedMap(author, mapApi, "Online evidence"), rename(author, "Research", "Online evidence")]);
   expect(await cloud.pruneUpdates(mapApi.split("/").at(-1)!)).toBeGreaterThan(0);
   const combined = savedMap(reviewer, mapApi, "Online evidence");

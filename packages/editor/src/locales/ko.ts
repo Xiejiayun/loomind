@@ -1,6 +1,7 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  topic: { plainTextOnly: "일반 텍스트만 편집 가능" },
   proposalRecovery: {
     title: "제안 복구 사본",
     description: "수락 전 내용과 제안 내용을 이 브라우저에만 저장합니다. 지도당 최대 5개, 총 16 MiB입니다. 한도에 도달하면 이전 사본을 다운로드한 뒤 삭제하세요. 로그아웃하거나 브라우저 데이터를 지우면 사본이 삭제됩니다. 자동 복원이나 자동 삭제는 하지 않습니다.",
