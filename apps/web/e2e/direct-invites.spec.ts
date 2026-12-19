@@ -22,8 +22,11 @@ test("owner invites a teammate by account email; teammate accepts directly from 
   await author.getByRole("button", { name: "Share", exact: true }).click();
   await sharing.getByRole("button", { name: /^Can edit/i }).click();
   await sharing.getByLabel("Invite by account email").fill("teammate@example.test");
+  const delivery = author.waitForResponse((response) =>
+    response.url() === `${cloud.origin}/api/shares/direct` && response.request().method() === "POST");
   await sharing.getByRole("button", { name: "Send Invite" }).click();
-  await expect(sharing.getByRole("status")).toContainText("Invitation sent to teammate@example.test");
+  expect(await (await delivery).json()).toMatchObject({ email: "teammate@example.test", emailDelivery: "in_app_only" });
+  await expect(sharing.getByRole("status")).toContainText("In-app invitation queued for teammate@example.test");
   await expect(sharing.getByText(/PENDING INVITES \/ 1/)).toBeVisible();
   await expect(sharing.locator(".lm-share-member-name", { hasText: "teammate@example.test" })).toBeVisible();
 
@@ -31,6 +34,7 @@ test("owner invites a teammate by account email; teammate accepts directly from 
   await sharing.getByRole("button", { name: /^Can view/i }).click();
   await sharing.getByLabel("Invite by account email").fill("decliner@example.test");
   await sharing.getByRole("button", { name: "Send Invite" }).click();
+  await expect(sharing.getByRole("status")).toContainText("In-app invitation queued for decliner@example.test");
   await expect(sharing.getByText(/PENDING INVITES \/ 2/)).toBeVisible();
   await sharing.getByRole("button", { name: "Close" }).click();
 
