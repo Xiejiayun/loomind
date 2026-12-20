@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { CloudError, readViewSnapshot } from "./drafts/cloud.js";
 import { recoverLegacyBranches } from "./drafts/legacy-branches.js";
 import type { LocalDraft, MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
-import { MapThumbnail } from "./MapThumbnail.js";
 import { loadMapState, putSyncedCas, selectMapDraft, type LoadedMapState } from "./persistence.js";
 import { thumbnailKey } from "./thumbnail-cache.js";
 import type { UiTheme } from "./ui.js";
+
+const MapThumbnail = lazyWithChunkRecovery(() =>
+  import("./MapThumbnail.js").then(({ MapThumbnail }) => ({ default: MapThumbnail })),
+);
 
 interface PreviewDocument { draft: LocalDraft; cacheKey: string }
 
@@ -87,14 +91,15 @@ export function RecentMapThumbnail({ owner, map, appearance, bootstrapPending }:
     return () => controller.abort();
   }, [visible, owner, id, revision, updatedAt, localOnly, access, workspaceId, scope, bootstrapPending]);
 
-  if (!visible) {
-    return (
-      <div ref={hostRef} className="lm-thumb-observer">
-        <span className="lm-thumb-status">{t.home.loadingPreview}</span>
-      </div>
-    );
-  }
+  const placeholder = (
+    <span className="lm-thumb-status">{preview === null ? t.home.previewUnavailable : t.home.loadingPreview}</span>
+  );
+  if (!visible) return <div ref={hostRef} className="lm-thumb-observer">{placeholder}</div>;
+  if (!preview) return placeholder;
 
-  return <MapThumbnail doc={preview === undefined ? undefined : preview?.draft.document ?? null}
-    cacheKey={preview?.cacheKey} appearance={appearance} />;
+  return (
+    <Suspense fallback={placeholder}>
+      <MapThumbnail doc={preview.draft.document} cacheKey={preview.cacheKey} appearance={appearance} />
+    </Suspense>
+  );
 }
