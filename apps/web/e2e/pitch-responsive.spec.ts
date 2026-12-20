@@ -394,3 +394,30 @@ test("focusing lower-right inline image and text controls cannot scroll the scal
   await expect(input).toHaveCount(0);
   await expectStableStage(page, before);
 });
+
+test("closing the image picker does not interrupt a new inline edit on the next frame", async ({ page }) => {
+  const pitch = await openResponsivePitch(page);
+  const image = stage(page).getByRole("button", { name: "Image", exact: true }).last();
+  const picker = pitch.getByRole("dialog", { name: "Choose or Replace Slide Visual", exact: true });
+  const close = picker.getByRole("button", { name: "Close", exact: true });
+  await image.press("Enter");
+  await close.press("Escape");
+  await expect(picker).toBeHidden();
+  await afterLayout(page);
+  await expect(image).toBeFocused();
+
+  await image.press("Enter");
+  await expect(picker).toBeVisible();
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await close.click();
+  await expect(picker).toBeHidden();
+  await stage(page).getByRole("button", { name: "Edit card body", exact: true }).last().press("Enter");
+  const input = stage(page).getByRole("textbox", { name: "Edit card body", exact: true });
+  await expect(input).toBeFocused();
+  await page.clock.runFor(32);
+  await page.clock.resume();
+  await expect(input).toBeFocused();
+  await page.keyboard.type("Next action");
+  await expect(input).toHaveValue("Next action");
+});
