@@ -126,7 +126,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     spacingSpacious: "Amplio",
     themePresets: "Temas prediseñados",
     studio: {
-      artwork: "Dibujos", artTopic: "Tema que ilustrar", autoArt: "Auto", noArt: "Sin dibujo", enableArt: "Usar el diario ilustrado con estos colores",
+      artwork: "Dibujos", artTopic: "Tema que ilustrar", autoArt: "Auto", noArt: "Sin dibujo", enableArt: (name) => `Usar «${name}» con estos colores`,
       changeArt: "Cambiar ilustración", defaultArt: "Adorno predeterminado",
       occupied: "La imagen o pegatina de este tema tiene prioridad.", previousTopic: "Tema anterior", nextTopic: "Tema siguiente",
       searchArt: "Buscar dibujos", artCategory: "Categoría de dibujos", moreArt: "Ver más",

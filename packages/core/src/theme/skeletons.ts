@@ -240,7 +240,7 @@ export const SKELETONS: Record<SkeletonId, SkeletonSpec> = {
   },
   "illustrated-journal": {
     id: "illustrated-journal",
-    name: "插画手账",
+    name: "轻彩插画",
     description: "按节点标题自动配图，也可以在插画库里手动挑选",
     defaultEdgeKind: "bezier",
     illustrations: "journal",

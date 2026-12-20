@@ -25,7 +25,7 @@ test("theme previews load and the journal illustration switch survives a sandbox
   await expect.poll(() => gallery.locator("img").evaluateAll(images =>
     images.filter(image => image instanceof HTMLImageElement && image.naturalWidth > 0).length,
   )).toBe(6);
-  const journal = gallery.getByRole("button", { name: "Illustrated Journal" });
+  const journal = gallery.getByRole("button", { name: "Soft Illustration" });
   await journal.click();
   await expect(journal).toHaveAttribute("aria-pressed", "true");
   const toggle = page.getByRole("switch", { name: "Show theme illustrations" });
@@ -59,7 +59,7 @@ test("one illustrated preset supports mixed artwork, non-destructive preview and
   const dialog = await openStudio(page);
   const presets = dialog.getByRole("group", { name: "Theme presets" });
   await expect(presets.getByRole("button")).toHaveCount(7);
-  await expect(presets.getByRole("button", { name: /Illustrated Journal/ })).toHaveCount(1);
+  await expect(presets.getByRole("button", { name: /Soft Illustration/ })).toHaveCount(1);
   await dialog.getByRole("tab", { name: "Artwork" }).click();
   const artwork = dialog.getByRole("group", { name: "Artwork", exact: true });
   await expect(artwork.locator(".lm-art-search span")).toHaveText(String(THEME_ILLUSTRATION_IDS.length));
@@ -105,7 +105,7 @@ test("one illustrated preset supports mixed artwork, non-destructive preview and
   await expect(page.locator('[data-theme-illustration="coffee"]')).toBeVisible();
   await expect(page.locator('[data-theme-illustration="moon"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Format", exact: true }).click();
-  const journal = page.getByRole("group", { name: "Theme presets" }).getByRole("button", { name: "Illustrated Journal" });
+  const journal = page.getByRole("group", { name: "Theme presets" }).getByRole("button", { name: "Soft Illustration" });
   await expect(journal).toHaveAttribute("aria-pressed", "true");
   await expect(journal).toHaveAttribute("title", /Alpine Mist/);
   await page.getByRole("button", { name: "Close format panel" }).click();
@@ -140,7 +140,7 @@ test("switches an existing training map to relevant art and edits only the tappe
   const dialog = await openStudio(page);
   const selector = dialog.getByRole("combobox", { name: "Topic to illustrate" });
   const apply = dialog.getByRole("button", { name: "Apply theme" });
-  await dialog.getByRole("button", { name: /Illustrated Journal/ }).click();
+  await dialog.getByRole("button", { name: /Soft Illustration/ }).click();
   await dialog.locator('[data-art-topic="branch-3"]').tap();
   await expect(selector).toHaveValue("branch-3");
   await expect(dialog.getByRole("button", { name: /Auto · Cloud with snow/ })).toHaveAttribute("aria-pressed", "true");
@@ -257,6 +257,26 @@ test("browses the local vector collection by category, searches in another langu
 test.describe("journal template on desktop", () => {
   test.use({ viewport: { width: 1600, height: 900 }, isMobile: false, hasTouch: false });
 
+  test("Chinese template search accepts both style names and the artwork tab uses the new one", async ({ page }) => {
+    await useLocalFixtures(page);
+    await page.addInitScript(() => localStorage.setItem("loomind-locale", "zh"));
+    await page.goto("/sandbox");
+    await page.getByRole("button", { name: "模板", exact: true }).click();
+    const picker = page.getByRole("dialog");
+    for (const query of ["轻彩插画", "插画手账"]) {
+      await picker.getByRole("searchbox").fill(query);
+      await expect(picker.getByRole("listitem")).toHaveCount(3);
+      await expect(picker.getByText(/^轻彩插画 · /)).toHaveCount(3);
+    }
+    await expect(picker.getByRole("button", { name: /我的年度手账/ })).toBeVisible();
+    await picker.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.getByRole("button", { name: "主题工坊", exact: true }).click();
+    const studio = page.getByRole("dialog", { name: "主题工坊" });
+    await studio.getByRole("tab", { name: "插画库" }).click();
+    await studio.getByRole("button", { name: "启用轻彩插画，保留当前配色" }).click();
+    await expect(studio.getByText("轻彩插画 · 工作区", { exact: true })).toBeVisible();
+  });
+
   test("saves only the theme, cancels cleanly and undoes a multi-sheet mix plus artwork in one step", async ({ page }) => {
     const original = createDocument([createSheet("left", "Planning"), createSheet("right", "Research")]);
     await page.addInitScript(doc => localStorage.setItem("loomind:sandbox-draft:v1", JSON.stringify(doc)), original);
@@ -265,8 +285,8 @@ test.describe("journal template on desktop", () => {
     await expect(page.getByRole("application")).toBeVisible();
     const dialog = await openStudio(page);
     await dialog.getByRole("tab", { name: "Artwork" }).click();
-    await dialog.getByRole("button", { name: /Use Illustrated Journal/ }).click();
-    await expect(dialog.getByText("Illustrated Journal · Workspace", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: /Use Soft Illustration/ }).click();
+    await expect(dialog.getByText("Soft Illustration · Workspace", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Rocket", exact: true }).click();
     await dialog.getByRole("tab", { name: "Customize" }).click();
     await dialog.getByLabel("Canvas color").fill("#112233");
@@ -278,7 +298,7 @@ test.describe("journal template on desktop", () => {
     expect(await sandboxDraft(page)).toEqual(original);
     await openStudio(page);
     await dialog.getByRole("button", { name: "Saved", exact: true }).click();
-    await dialog.getByRole("button", { name: /Illustrated Journal/ }).click();
+    await dialog.getByRole("button", { name: /Soft Illustration/ }).click();
     await dialog.getByRole("tab", { name: "Artwork" }).click();
     await expect(dialog.getByRole("button", { name: "Rocket", exact: true })).toHaveAttribute("aria-pressed", "false");
     await dialog.getByRole("button", { name: "Rocket", exact: true }).click();
@@ -302,6 +322,8 @@ test.describe("journal template on desktop", () => {
     const art = page.locator("img[data-theme-illustration]");
     await expect(art).toHaveCount(7);
     await page.keyboard.press("Control+k");
+    await page.getByRole("combobox").fill("Illustrated Journal");
+    await expect(page.getByRole("option", { name: /^Soft Illustration · / })).toBeVisible();
     await page.getByRole("combobox").fill("Organic Map");
     await page.getByRole("option", { name: /^Organic Map · Workspace/ }).click();
     await expect(art).toHaveCount(0);

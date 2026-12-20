@@ -163,7 +163,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     spacingSpacious: "寬鬆",
     themePresets: "主題預設",
     studio: {
-      artwork: "插畫庫", artTopic: "配圖節點", autoArt: "自動配圖", noArt: "無插畫", enableArt: "啟用插畫手帳，保留目前配色",
+      artwork: "插畫庫", artTopic: "配圖節點", autoArt: "自動配圖", noArt: "無插畫", enableArt: (name) => `啟用${name}，保留目前配色`,
       changeArt: "更換插畫", defaultArt: "預設裝飾",
       occupied: "這個節點已有圖片或貼紙，會優先顯示原圖。", previousTopic: "上一個節點", nextTopic: "下一個節點",
       searchArt: "搜尋插畫", artCategory: "插畫分類", moreArt: "載入更多",

@@ -394,19 +394,23 @@ const CommandKDialog: React.FC<CommandKProps> = ({
                 </Command.Group>
 
                 <Command.Group heading={t.format.themePresets} className={headingCls}>
-                  {THEME_PRESETS.map((preset) => (
-                    <Command.Item
-                      key={preset.skeletonId}
-                      onSelect={() => {
-                        dispatch(createThemeCommand(doc, sheet.id, preset));
-                        onOpenChange(false);
-                      }}
-                      className={itemCls}
-                    >
-                      <Palette className="h-3.5 w-3.5" />
-                      {getSkeletonInfo(preset.skeletonId, locale).name} · {getPaletteLabel(preset.paletteId, locale)}
-                    </Command.Item>
-                  ))}
+                  {THEME_PRESETS.map((preset) => {
+                    const info = getSkeletonInfo(preset.skeletonId, locale);
+                    return (
+                      <Command.Item
+                        key={preset.skeletonId}
+                        keywords={info.keywords}
+                        onSelect={() => {
+                          dispatch(createThemeCommand(doc, sheet.id, preset));
+                          onOpenChange(false);
+                        }}
+                        className={itemCls}
+                      >
+                        <Palette className="h-3.5 w-3.5" />
+                        {info.name} · {getPaletteLabel(preset.paletteId, locale)}
+                      </Command.Item>
+                    );
+                  })}
                 </Command.Group>
 
                 <Command.Group heading={t.cmdk.groupPalette} className={headingCls}>
