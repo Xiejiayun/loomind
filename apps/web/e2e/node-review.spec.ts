@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { cloudBrowser, test } from "./cloud-worker.js";
 
@@ -7,6 +7,14 @@ test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width:
 
 function topic(page: Page, title: string) {
   return page.getByRole("treeitem").filter({ has: page.getByText(title, { exact: true }) });
+}
+
+async function expectReadableThread(dialog: Locator, body: string) {
+  const row = dialog.getByRole("listitem").filter({ hasText: body });
+  const preview = row.getByText(body, { exact: true });
+  await expect(preview).toBeVisible();
+  expect((await preview.boundingBox())!.width).toBeGreaterThan((await row.boundingBox())!.width / 2);
+  expect(await row.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 }
 
 test("marks reviews read once per opening or live revision, not on every render", async ({ context, cloud }) => {
@@ -45,7 +53,7 @@ test("marks reviews read once per opening or live revision, not on every render"
   });
   expect(posted.status()).toBe(201);
   await expectRead(() => page.evaluate(() => window.document.dispatchEvent(new Event("visibilitychange"))), 2);
-  await expect(dialog.getByText("Fresh review", { exact: true })).toBeVisible();
+  await expectReadableThread(dialog, "Fresh review");
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(dialog).toBeHidden();
   await expectRead(() => trigger.click(), 3);
@@ -122,6 +130,11 @@ test("member node reviews survive renames and deletion without granting map edit
     await reader.getByRole("button", { name: "聚焦此节点" }).click();
     await expect(topic(member, "Pricing")).toHaveAttribute("aria-selected", "true");
     await expect(topic(member, "Pricing")).toBeInViewport();
+    await memberButton.click();
+    await expectReadableThread(reader, question);
+    await reader.getByRole("button", { name: /跳转节点: .*Pricing/ }).click();
+    await expect(reader).toBeHidden();
+    await expect(topic(member, "Pricing")).toHaveAttribute("aria-selected", "true");
     await topic(member, "Pricing").dblclick();
     await expect(member.locator(".ProseMirror[contenteditable=true]")).toHaveCount(0);
 
