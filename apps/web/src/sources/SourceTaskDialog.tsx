@@ -61,7 +61,7 @@ export function SourceTaskDialog({ mapId, onSubmit, onClose, children }: {
     }
   }
 
-  return <dialog ref={dialog} className="lm-modal" aria-labelledby={titleId}
+  return <dialog ref={dialog} className="lm-modal lm-source-task-modal" aria-labelledby={titleId}
     onCancel={(event) => { if (submitting.current) event.preventDefault(); }}
     onClose={() => { closed.current = true; onClose(); }}>
     <form className="lm-modal-inner" onSubmit={(event) => void submit(event)}>
