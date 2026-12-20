@@ -7,7 +7,6 @@ import {
   type PeerPresence,
   type SyncAdapter,
 } from "@mindmap/core";
-import type { LoroSyncAdapter } from "@mindmap/core/loro";
 import {
   MindmapEditor,
   resolveInitialLeftPanel,
@@ -43,6 +42,7 @@ import type { DecisionPilotJournal } from "./sources/pilot-journal.js";
 import { createSourceTaskPersistence } from "./sources/storage.js";
 import { SourceTaskDialog } from "./sources/SourceTaskDialog.js";
 import { LiveDraft } from "./drafts/live-draft.js";
+import { getLoroState, loadLoroAdapter } from "./drafts/loro-loader.js";
 import { shouldMountEditableEditor } from "./drafts/editor-mount-gate.js";
 import { mapTitle, type MapAccess, type MindmapSummary } from "./drafts/shared.js";
 import { DEFAULT_STORAGE, DraftWorkspace, type SyncState } from "./drafts/workspace.js";
@@ -58,23 +58,6 @@ const ReadOnlyMap = lazyWithChunkRecovery(() =>
 const VersionHistoryDialog = lazyWithChunkRecovery(() =>
   import("./VersionHistoryDialog.js").then(({ VersionHistoryDialog }) => ({ default: VersionHistoryDialog })),
 );
-
-let cachedLoroState: { ctor: typeof LoroSyncAdapter | null; loaded: boolean } | null = null;
-let loadingLoroPromise: Promise<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }> | null = null;
-
-function loadLoroAdapter(): Promise<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }> {
-  if (cachedLoroState) return Promise.resolve(cachedLoroState);
-  loadingLoroPromise ??= import("@mindmap/core/loro")
-    .then((mod) => {
-      cachedLoroState = { ctor: mod.LoroSyncAdapter, loaded: true };
-      return cachedLoroState;
-    })
-    .catch(() => {
-      cachedLoroState = { ctor: null, loaded: true };
-      return cachedLoroState;
-    });
-  return loadingLoroPromise;
-}
 
 function errorText(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
@@ -176,9 +159,7 @@ function EditableEditor({
   const proAiRuntime = useWebAiRuntime("pro", onOpenPlanDialog, owner);
   const [initial, setInitial] = useState<{ adapter: SyncAdapter; key: number }>();
   const [workspaceReady, setWorkspaceReady] = useState(false);
-  const [loroReady, setLoroReady] = useState<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }>(
-    () => cachedLoroState ?? { ctor: null, loaded: false },
-  );
+  const [loroReady, setLoroReady] = useState(getLoroState);
   const [remotePeers, setRemotePeers] = useState<CollabPeer[]>([]);
   const [sync, setSync] = useState<SyncState>(() => ({
     label: t.sync.connectingLabel,
