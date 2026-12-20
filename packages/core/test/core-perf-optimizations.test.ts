@@ -205,6 +205,24 @@ describe("Core performance optimizations & regression guards (1,001 & 3,001 topi
     expect(p50Ms).toBeLessThan(150);
   });
 
+  it.each([{ dx: 160, dy: 0 }, { dx: 0, dy: 120 }])("repositions a floating subtree after a dirty move by $dx, $dy", ({ dx, dy }) => {
+    const floating = createTopic("floating", "Research", {
+      floatingPos: { x: 320, y: 180 }, children: [createTopic("child", "Delivery")],
+    });
+    const doc = createDocument([createSheet("sheet", "Planning", createTopic("root", "Planning"), { floatingTopics: [floating] })]);
+    const engine = new LayoutEngine();
+    const before = engine.compute(doc, "sheet");
+    const moved = applyMindmapCommand(doc, { type: "topic/moveBy", sheetId: "sheet", topicId: floating.id, dx, dy });
+    const after = engine.compute(moved.nextDoc, "sheet", { dirtyTopicIds: moved.dirtyTopicIds });
+    const fresh = new LayoutEngine().compute(moved.nextDoc, "sheet");
+
+    expect(after.nodes.get(floating.id)!.box).not.toEqual(before.nodes.get(floating.id)!.box);
+    expect(after.nodes).toEqual(fresh.nodes);
+    expect(after.edges).toEqual(fresh.edges);
+    expect(after.bounds).toEqual(fresh.bounds);
+    expect(after.spatialIndex.all()).toEqual(fresh.spatialIndex.all());
+  });
+
   it("uses incremental dirtyTopicIds fast-path in LayoutEngine for same-size style/task edits", () => {
     const doc = buildTreeDoc(300, 9); // 3,001 topics
     const engine = new LayoutEngine();
