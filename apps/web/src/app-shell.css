@@ -2959,6 +2959,7 @@
 .lm-review-dialog { width: min(520px, calc(100vw - 28px)); overflow-y: auto; overflow-wrap: anywhere; }
 .lm-review-dialog h3 { margin: 18px 0 8px; font-size: 15px; }
 .lm-review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lm-modal-heading .lm-review-actions { flex: none; }
 .lm-review-dialog .lm-review-policy { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .lm-review-anchor { margin: 14px 0 6px; font-size: 13px; font-weight: 600; }
 .lm-review-compose { display: grid; gap: 6px; margin-block: 10px 14px; }
@@ -2966,8 +2967,6 @@
 .lm-review-compose textarea { width: 100%; padding: 8px; resize: vertical; border: 1px solid var(--lm-border-strong); border-radius: var(--lm-radius-sm); background: var(--lm-bg-canvas); color: inherit; font: inherit; }
 .lm-review-compose button { justify-self: end; }
 .lm-review-threads, .lm-review-replies { list-style: none; margin: 8px 0; padding: 0; }
-.lm-review-threads button { display: grid; gap: 3px; width: 100%; padding: 10px 0; border-top: 1px solid var(--lm-border-subtle); text-align: start; }
-.lm-review-threads span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lm-review-message { padding: 10px 0; border-top: 1px solid var(--lm-border-subtle); }
 .lm-review-message p { margin: 5px 0; white-space: pre-wrap; }
 @media (max-width: 640px) {
@@ -4829,6 +4828,7 @@
 }
 .lm-review-compose-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -4907,6 +4907,7 @@
 }
 .lm-review-list-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -4921,13 +4922,18 @@
   gap: 8px;
   border-top: 1px solid var(--lm-border-subtle);
 }
-.lm-review-threads .lm-review-thread-main {
-  border-top: 0;
+.lm-review-thread-main {
+  display: grid;
+  gap: 3px;
   flex: 1;
   min-width: 0;
+  padding: 10px 0;
+  border: 0;
   background: transparent;
   color: inherit;
+  text-align: start;
 }
+.lm-review-thread-main > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lm-review-jump-btn {
   flex: none;
   height: 26px;
