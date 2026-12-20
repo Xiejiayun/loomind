@@ -77,7 +77,7 @@ export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onMo
           {draft.sourceFormat && draft.sourceFormat !== "text" && (
             <span className="lm-source-format-badge">{draft.sourceFormat.toUpperCase()}</span>
           )}
-          <button type="button" className="lm-text-button" onClick={() => onChange((items) => items.filter((item) => item.sourceId !== draft.sourceId))}>{t.sources.remove}</button>
+          <button type="button" className="lm-text-button lm-source-remove-button" onClick={() => onChange((items) => items.filter((item) => item.sourceId !== draft.sourceId))}>{t.sources.remove}</button>
         </div>
         {!isBinaryDoc && (
           <label className="lm-source-video-url">
@@ -104,8 +104,8 @@ export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onMo
         {draft.warnings?.map((warning, idx) => (
           <p key={idx} role="status" className="lm-source-warning">{warning}</p>
         ))}
-        <div className="lm-source-card-heading">
-          <span role="status">{t.sources.coverage(draft.selected.length, passages.length)}</span>
+        <div className="lm-source-card-heading lm-source-card-footer">
+          <span role="status" className="lm-source-status">{t.sources.coverage(draft.selected.length, passages.length)}</span>
           <button type="button" className="lm-text-button" aria-expanded={expanded === draft.sourceId}
             onClick={() => setExpanded(expanded === draft.sourceId ? null : draft.sourceId)}>{t.sources.preview}</button>
         </div>
@@ -120,41 +120,45 @@ export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onMo
       </section>;
     })}
     {uploadError && <p role="alert" className="lm-source-warning">{uploadError}</p>}
-    <div className="lm-source-card-heading">
-      <button type="button" className="lm-text-button" disabled={full}
-        onClick={() => {
-          const created = createNamedSource();
-          onChange((items) => items.length < MAX_NAMED_SOURCES ? [...items, created] : items);
-        }}>{t.sources.add}</button>
-      <input
-        hidden
-        ref={fileRef}
-        type="file"
-        accept=".pdf,.docx,.pptx,.xlsx,.srt,.vtt,.txt,.md"
-        onChange={(event) => void handleFileUpload(event.currentTarget)}
-      />
-      <button
-        type="button"
-        className="lm-text-button"
-        disabled={full}
-        onClick={() => fileRef.current?.click()}
-      >
-        {t.sources.uploadFile}
-      </button>
-      {drafts.length > 0 && <>
-        {query.trim().length > 0 && (
-          <button
-            type="button"
-            className="lm-text-button"
-            onClick={() => onChange((items) => selectRelevantPassages(items, query))}
-          >
-            {t.sources.smartSelect}
-          </button>
-        )}
-        <button type="button" className="lm-text-button"
-          onClick={() => onChange(selectBalancedPassages)}>{t.sources.balance}</button>
-        <span role="status" className={count > 24 ? "lm-source-warning" : ""}>{t.sources.budget(count)}</span>
-      </>}
+    <div className="lm-source-toolbar">
+      <div className="lm-source-toolbar-actions">
+        <button type="button" className="lm-text-button" disabled={full}
+          onClick={() => {
+            const created = createNamedSource();
+            onChange((items) => items.length < MAX_NAMED_SOURCES ? [...items, created] : items);
+          }}>{t.sources.add}</button>
+        <input
+          hidden
+          ref={fileRef}
+          type="file"
+          accept=".pdf,.docx,.pptx,.xlsx,.srt,.vtt,.txt,.md"
+          onChange={(event) => void handleFileUpload(event.currentTarget)}
+        />
+        <button
+          type="button"
+          className="lm-text-button"
+          disabled={full}
+          onClick={() => fileRef.current?.click()}
+        >
+          {t.sources.uploadFile}
+        </button>
+        {drafts.length > 0 && <>
+          {query.trim().length > 0 && (
+            <button
+              type="button"
+              className="lm-text-button"
+              onClick={() => onChange((items) => selectRelevantPassages(items, query))}
+            >
+              {t.sources.smartSelect}
+            </button>
+          )}
+          <button type="button" className="lm-text-button"
+            onClick={() => onChange(selectBalancedPassages)}>{t.sources.balance}</button>
+        </>}
+      </div>
+      {drafts.length > 0 && (
+        <span role="status" className={`lm-source-status${count > 24 ? " lm-source-warning" : ""}`}>{t.sources.budget(count)}</span>
+      )}
     </div>
   </fieldset>;
 }
