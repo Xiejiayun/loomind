@@ -1,3 +1,9 @@
+@reference "tailwindcss/theme.css";
+
+:root {
+  --default-font-family: --theme(--font-sans);
+}
+
 html,
 body {
   margin: 0;
