@@ -194,13 +194,15 @@ test("transitional /app?importTry=1 imports a staged draft and chat once, clears
     })),
   ]);
   const stagedChat = [{ id: "try-msg-1", role: "user", content: "Keep this try question" }];
+  const otherDraft = createDocument([createSheet("other", "Another tab", createTopic("other-root", "Newer draft"))]);
 
   await page.goto("/app");
   await expect(page.locator("#lm-home-prompt")).toBeVisible();
-  await page.evaluate(({ doc, chat }) => {
+  await page.evaluate(({ doc, chat, otherDraft }) => {
     sessionStorage.setItem("loomind:try-import:v1", JSON.stringify(doc));
     sessionStorage.setItem("loomind:try-chat-import:v1", JSON.stringify(chat));
-  }, { doc: stagedDoc, chat: stagedChat });
+    localStorage.setItem("loomind:sandbox-draft:v1", JSON.stringify(otherDraft));
+  }, { doc: stagedDoc, chat: stagedChat, otherDraft });
 
   await page.goto("/app?importTry=1");
   await expect(page).toHaveURL(/\/app\/mindmaps\/[0-9a-f-]+$/);
@@ -214,6 +216,7 @@ test("transitional /app?importTry=1 imports a staged draft and chat once, clears
     doc: sessionStorage.getItem("loomind:try-import:v1"),
     chat: sessionStorage.getItem("loomind:try-chat-import:v1"),
   }))).toEqual({ doc: null, chat: null });
+  expect(await page.evaluate(() => localStorage.getItem("loomind:sandbox-draft:v1"))).toBe(JSON.stringify(otherDraft));
 
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
   if (!await chat.isVisible()) await page.getByTitle("Toggle AI Chat Panel (⌘J)").click();
@@ -250,6 +253,75 @@ test("zero-cost /sandbox renders locally with zero API calls and hands off draft
   await page.getByRole("button", { name: "Sign in to save & unlock AI" }).click();
   await expect(page).toHaveURL("/login?next=%2Fapp%3FimportTry%3D1");
   expect(await page.evaluate(() => Boolean(sessionStorage.getItem("loomind:try-import:v1")))).toBe(true);
+});
+
+test("sandbox preserves edits when reloaded before the autosave delay", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.goto("/sandbox");
+  const format = page.getByRole("button", { name: "Format", exact: true });
+  await format.click();
+  const presets = page.getByRole("group", { name: "Theme presets" });
+  const preset = presets.getByRole("button", { pressed: false }).first();
+  const name = await preset.innerText();
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await preset.click();
+  await expect(presets.getByRole("button", { name, pressed: true })).toBeVisible();
+  await page.reload();
+  await page.clock.resume();
+  await format.click();
+  await expect(presets.getByRole("button", { name, pressed: true })).toBeVisible();
+});
+
+test("sandbox stays editable after a failed handoff and retries the latest draft", async ({ page }) => {
+  await useLocalFixtures(page, true);
+  await page.goto("/sandbox");
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    let blocked = true;
+    Storage.prototype.setItem = function (key, value) {
+      if (blocked && key === "loomind:try-import:v1") {
+        blocked = false;
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      }
+      save.call(this, key, value);
+    };
+  });
+  await page.getByRole("button", { name: "Save to my workspace" }).click();
+  const alert = page.getByRole("alert").filter({ hasText: "Local save failed" });
+  await expect(alert).toBeVisible();
+  await expect(page).toHaveURL("/sandbox");
+  await page.getByRole("button", { name: "Format", exact: true }).click();
+  const presets = page.getByRole("group", { name: "Theme presets" });
+  const preset = presets.getByRole("button", { pressed: false }).first();
+  const name = await preset.innerText();
+  await preset.click();
+  await page.getByRole("button", { name: "Close format panel" }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("loomind:sandbox-draft:v1"))).not.toBeNull();
+  await alert.getByRole("button", { name: "Retry" }).click();
+  await expect(page).toHaveURL(/\/app\/mindmaps\/[0-9a-f-]+$/);
+  await page.getByRole("button", { name: "Format", exact: true }).click();
+  await expect(presets.getByRole("button", { name, pressed: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("loomind:sandbox-draft:v1"))).toBeNull();
+});
+
+test("sandbox warns when autosave is unavailable but can still hand off to login", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.goto("/sandbox");
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "loomind:sandbox-draft:v1") throw new DOMException("Quota exceeded", "QuotaExceededError");
+      save.call(this, key, value);
+    };
+  });
+  await page.getByRole("button", { name: "Format", exact: true }).click();
+  await page.getByRole("group", { name: "Theme presets" }).getByRole("button", { pressed: false }).first().click();
+  await page.getByRole("button", { name: "Close format panel" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Local save failed" })).toBeVisible();
+  await page.getByRole("button", { name: "Sign in to save & unlock AI" }).click();
+  await expect(page).toHaveURL("/login?next=%2Fapp%3FimportTry%3D1");
+  expect(await page.evaluate(() => sessionStorage.getItem("loomind:try-import:v1"))).not.toBeNull();
 });
 
 test("public /terms and /privacy legal pages render without requiring sign-in", async ({ page }) => {
