@@ -108,9 +108,49 @@ describe("local-first workspace", () => {
     const remote = documentWith("remote");
     const { space, storage, show, id } = fixture("alice", null, { document: remote, revision: 7 });
     await space.start(); space.close();
+    expect(show).toHaveBeenCalledTimes(1);
     expect(show).toHaveBeenLastCalledWith(remote);
     expect(storage.saveLocal).toHaveBeenCalledWith("alice", { document: remote, revision: 7, dirty: false }, id);
     expect(storage.writeCloud).not.toHaveBeenCalled();
+  });
+
+  it("never exposes a sample map during a cold read, an outage or a missing response", async () => {
+    const { space, storage, status, show } = fixture("alice");
+    const read = Promise.withResolvers<CloudDraft>();
+    storage.readCloud.mockReturnValueOnce(read.promise);
+    const opening = space.start();
+    await Promise.resolve();
+    expect(storage.readCloud).toHaveBeenCalledOnce();
+    expect(show).not.toHaveBeenCalled();
+    expect(space.exportCurrentJson()).toBeNull();
+    read.reject(new CloudError(503, "offline"));
+    await opening;
+    expect(status.mock.lastCall?.[0].status).toBe("unsynced");
+    await space.sync();
+    expect(status.mock.lastCall?.[0].status).toBe("unsynced");
+    expect(show).not.toHaveBeenCalled();
+    expect(storage.saveLocal).not.toHaveBeenCalled();
+    const remote = getTemplate("blank-organic").create();
+    storage.readCloud.mockResolvedValueOnce({ revision: 1, document: remote });
+    await space.sync();
+    expect(show).toHaveBeenCalledExactlyOnceWith(remote);
+    expect(status.mock.lastCall?.[0].status).toBe("synced");
+    expect(storage.writeCloud).not.toHaveBeenCalled();
+    space.close();
+  });
+
+  it("opens a cached account map before waiting on the cloud", async () => {
+    const local = { document: documentWith("cached"), revision: 3, dirty: false };
+    const { space, storage, show } = fixture("alice", local);
+    const read = Promise.withResolvers<CloudDraft>();
+    storage.readCloud.mockReturnValueOnce(read.promise);
+    const opening = space.start();
+    await Promise.resolve();
+    expect(show).toHaveBeenCalledExactlyOnceWith(local.document);
+    read.resolve(local);
+    await opening;
+    expect(show).toHaveBeenCalledOnce();
+    space.close();
   });
 
   it("retains offline edits and retries their original revision", async () => {
