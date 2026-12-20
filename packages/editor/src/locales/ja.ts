@@ -1,6 +1,7 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  topic: { plainTextOnly: "プレーンテキストのみ" },
   proposalRecovery: {
     title: "提案の復元用コピー",
     description: "採用前の内容と提案内容を、このブラウザーだけに保存します。マップごとに最大 5 件、合計 16 MiB です。上限に達したら古いコピーをダウンロードして削除してください。ログアウトやブラウザーデータの消去で削除されます。自動復元・自動削除は行いません。",

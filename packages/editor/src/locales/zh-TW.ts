@@ -1,6 +1,7 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  topic: { plainTextOnly: "僅可編輯純文字" },
   proposalRecovery: {
     title: "提案復原副本",
     description: "每次採納前儲存修改前後內容，僅保存在此瀏覽器。每張圖最多 5 份、共 16 MiB；額滿時請先下載並刪除舊副本。登出或清除瀏覽器資料會移除副本；不會自動復原或淘汰。",

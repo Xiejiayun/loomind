@@ -1,6 +1,7 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  topic: { plainTextOnly: "Texte brut uniquement" },
   proposalRecovery: {
     title: "Copies de récupération des propositions",
     description: "Le contenu initial et proposé est enregistré avant chaque acceptation, uniquement dans ce navigateur. Chaque carte peut conserver 5 copies, pour un total de 16 MiB. Téléchargez puis supprimez les anciennes copies si la limite est atteinte. La déconnexion ou la suppression des données du navigateur les efface. Aucune restauration ou suppression automatique.",

@@ -1,6 +1,7 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  topic: { plainTextOnly: "Solo texto sin formato" },
   proposalRecovery: {
     title: "Copias de recuperación de propuestas",
     description: "El contenido anterior y el propuesto se guardan antes de aceptar, solo en este navegador. Cada mapa admite 5 copias y 16 MiB en total. Descargue y elimine copias antiguas al alcanzar el límite. Cerrar sesión o borrar los datos del navegador elimina las copias. No se restauran ni eliminan automáticamente.",

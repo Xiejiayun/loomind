@@ -25,6 +25,7 @@ import { buildTopicAriaLabel } from "./a11y.js";
 import { pickReadableTextColor, sanitizeSafeHref } from "./contrast.js";
 import { EquationView } from "./EquationView.js";
 import { resolveInlineAssetImageSrc } from "./image-utils.js";
+import { PlainTopicEditor } from "./PlainTopicEditor.js";
 import { computeHoverOverlayGeometry, computeSelectionOverlay } from "./selection-visual.js";
 import type { TopicEditorProps } from "./TopicEditor.js";
 
@@ -52,17 +53,17 @@ const LazyTopicEditor: React.FC<TopicEditorProps & { fallback: React.ReactNode }
 }) => {
   const [Editor, setEditor] = useState<TopicEditorComponent | null>(() => cachedTopicEditor);
   useEffect(() => {
-    if (cachedTopicEditor) return;
+    if (Editor) return;
     let active = true;
     void preloadTopicEditor()
       .then((comp) => {
         if (active) setEditor(() => comp);
       })
       .catch(() => {
-        // Leave fallback mounted; next edit attempt can retry because cache was cleared
+        if (active) setEditor(() => PlainTopicEditor);
       });
     return () => { active = false; };
-  }, []);
+  }, [Editor]);
   if (!Editor) return <>{fallback}</>;
   return <Editor {...props} />;
 };
