@@ -68,6 +68,8 @@ test("embeds regular and bold Chinese text in a searchable vector PDF", async ({
 
 test("reports a font download failure and allows PDF export to be retried", async ({ page }) => {
   test.setTimeout(90_000);
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
   const dialog = await openDocument(page, chineseDocument());
   await page.route("**/*NotoSansSC-*.ttf*", (route) => route.fulfill({ status: 503, body: "Font unavailable" }));
   let downloads = 0;
@@ -80,6 +82,7 @@ test("reports a font download failure and allows PDF export to be retried", asyn
   await dialog.getByRole("button", { name: /Vector PDF/ }).click();
   await downloading;
   await expect(dialog.getByRole("alert")).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
 });
 
 test("exports an ASCII-only map without downloading Chinese fonts", async ({ page }) => {
