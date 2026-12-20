@@ -10,7 +10,9 @@ import { TeamTemplates, type OpenTemplateCopy } from "./TeamTemplates.js";
 import type { UiTheme } from "./ui.js";
 import { isSharedWorkspace, PERSONAL, SHARED, type WorkspaceGroup } from "./workspace-groups.js";
 
-function LazyMapThumbnail({ owner, map, appearance }: { owner: string; map: MindmapSummary; appearance: UiTheme }) {
+function LazyMapThumbnail({ owner, map, appearance, bootstrapPending }: {
+  owner: string; map: MindmapSummary; appearance: UiTheme; bootstrapPending: boolean;
+}) {
   const { t } = useI18n();
   const host = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
@@ -35,7 +37,7 @@ function LazyMapThumbnail({ owner, map, appearance }: { owner: string; map: Mind
   return (
     <div ref={host} className="lm-recent-thumb">
       {visible ? (
-        <RecentMapThumbnail owner={owner} map={map} appearance={appearance} />
+        <RecentMapThumbnail owner={owner} map={map} appearance={appearance} bootstrapPending={bootstrapPending} />
       ) : (
         <span className="lm-thumb-status">{t.home.loadingPreview}</span>
       )}
@@ -59,10 +61,11 @@ export function formatRelativeTime(value: string, locale: Locale = getLocale()) 
   return new Intl.DateTimeFormat(getIntlLocale(locale), { month: "short", day: "numeric" }).format(date);
 }
 
-export function WorkspaceMapsView({ owner, theme, group, workspaces, paging, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onRenameSpace, onShareSpace, onOpenActivity, onDuplicate, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
+export function WorkspaceMapsView({ owner, theme, group, workspaces, bootstrapPending, paging, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onRenameSpace, onShareSpace, onOpenActivity, onDuplicate, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
   owner: string;
   theme: UiTheme;
   group: WorkspaceGroup;
+  bootstrapPending: boolean;
   paging: { busy: boolean; refresh: () => void; more?: () => void };
   workspaces: WorkspaceSummary[];
   pendingInvites?: InboxInvite[];
@@ -286,7 +289,7 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, paging, pen
           const hasActions = canSaveTemplate || canDuplicate || map.access === "owner";
           return (
             <div key={map.id} className="lm-recent-card lm-library-card" role="listitem">
-              <LazyMapThumbnail owner={owner} map={map} appearance={theme} />
+              <LazyMapThumbnail owner={owner} map={map} appearance={theme} bootstrapPending={bootstrapPending} />
               {hasActions && (
                 <div className="lm-library-actions">
                   {canSaveTemplate && space && (

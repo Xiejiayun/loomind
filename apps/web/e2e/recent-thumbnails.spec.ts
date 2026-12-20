@@ -60,7 +60,21 @@ test("Recent revalidates a root-only cache and draws the same active-sheet branc
     if (req.url() === api && req.method() === "GET") snapshotFetchesOnReload += 1;
   };
   page.on("request", onRequest);
+  let releaseBootstrap!: () => void;
+  const waiting = new Promise<void>((resolve) => { releaseBootstrap = resolve; });
+  await page.route("**/api/workspace/bootstrap", async (route) => {
+    await waiting;
+    await route.continue();
+  }, { times: 1 });
+  const bootstrap = page.waitForResponse("**/api/workspace/bootstrap");
   await page.reload();
+  try {
+    await expect(card.locator(".lm-recent-card-meta > span")).toHaveText("Local only");
+    await expect(async () => expect(await artwork(card)).toEqual(preview)).toPass({ timeout: 5000 });
+    expect(snapshotFetchesOnReload).toBe(0);
+  } finally { releaseBootstrap(); }
+  expect((await bootstrap).ok()).toBe(true);
+  await expect(card.locator(".lm-recent-card-meta > span")).not.toHaveText("Local only");
   await expect(async () => expect(await artwork(card)).toEqual(preview)).toPass({ timeout: 5000 });
   page.off("request", onRequest);
   expect(snapshotFetchesOnReload).toBe(0);
