@@ -4,6 +4,7 @@ import {
   getLocale,
   getLocaleMeta,
   getPaletteLabel,
+  getSkeleton,
   getSkeletonInfo,
   getTemplateInfo,
   isChineseLocale,
@@ -84,6 +85,14 @@ describe("@loomind/core i18n", () => {
     expect(normalizeLocale("ru-RU")).toBe("ru");
     expect(normalizeLocale("it-IT")).toBe("en");
     expect(normalizeLocale(undefined)).toBe("en");
+  });
+
+  it("shows the new illustration style name and keeps the old name as a localized search term", () => {
+    const id = "illustrated-journal";
+    expect(getSkeleton(id).name).toBe(getSkeletonInfo(id, "zh").name);
+    expect(getSkeletonInfo(id, "zh")).toMatchObject({ name: "轻彩插画", keywords: ["插画手账"] });
+    expect(getSkeletonInfo(id, "zh-TW")).toMatchObject({ name: "輕彩插畫", keywords: ["插畫手帳"] });
+    expect(getSkeletonInfo(id, "en")).toMatchObject({ name: "Soft Illustration", keywords: ["Illustrated Journal"] });
   });
 
   it("provides localized metadata for all palettes, skeletons, and templates across all locales", () => {

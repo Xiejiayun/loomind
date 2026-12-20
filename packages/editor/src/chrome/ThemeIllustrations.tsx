@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { Ban, Check, ChevronDown, ChevronLeft, ChevronRight, Search, Sparkles } from "lucide-react";
 import {
-  getIllustrationCategories, getIllustrationLabel, getIllustrationSuggestions, richTextToPlainText, searchIllustrations,
-  themeIllustrationSrc, type MindmapTopic,
+  getIllustrationCategories, getIllustrationLabel, getIllustrationSuggestions, getSkeletonInfo, JOURNAL_THEME,
+  richTextToPlainText, searchIllustrations, themeIllustrationSrc, type MindmapTopic,
 } from "@loomind/core";
 import { useEditorI18n } from "../i18n.js";
 
@@ -45,7 +45,9 @@ export function ThemeIllustrations({ root, topicId, onSelectTopic, enabled, onEn
     <div className="lm-studio-artwork">
       <div className="lm-art-controls">
         {!enabled ? (
-          <button type="button" className="lm-art-enable" onClick={onEnable}><Sparkles size={15} />{text.enableArt}</button>
+          <button type="button" className="lm-art-enable" onClick={onEnable}>
+            <Sparkles size={15} />{text.enableArt(getSkeletonInfo(JOURNAL_THEME.skeletonId, locale).name)}
+          </button>
         ) : (
           <>
             <div className="flex items-center gap-1">

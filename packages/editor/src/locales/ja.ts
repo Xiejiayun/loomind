@@ -156,7 +156,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     spacingSpacious: "ゆったり",
     themePresets: "テーマプリセット",
     studio: {
-      artwork: "イラスト", artTopic: "対象のトピック", autoArt: "自動", noArt: "なし", enableArt: "今の配色でイラスト手帳を使う",
+      artwork: "イラスト", artTopic: "対象のトピック", autoArt: "自動", noArt: "なし", enableArt: (name) => `今の配色で${name}を使う`,
       changeArt: "イラストを変更", defaultArt: "既定の飾り",
       occupied: "このトピックの画像やステッカーが優先されます。", previousTopic: "前のトピック", nextTopic: "次のトピック",
       searchArt: "イラストを検索", artCategory: "イラストの分類", moreArt: "さらに表示",

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { documentFromTopic } from "../src/outline.js";
 import { useLocalFixtures } from "./fixtures.js";
 
@@ -21,6 +21,11 @@ test("Pro AI shows its web search hint in the signed-in editor without trial cop
   await expect(chat.getByText(/tries left|try left/i)).toHaveCount(0);
 });
 
+function waitForChatWrite(page: Page) {
+  return page.waitForResponse(response => response.request().method() === "POST" &&
+    /^\/api\/mindmaps\/[^/]+\/ai-chat$/.test(new URL(response.url()).pathname));
+}
+
 for (const code of ["UPSTREAM_TIMEOUT", "INVALID_OUTPUT"]) {
   test(`refreshes the refunded allowance after ${code}`, async ({ page }) => {
     let configRequests = 0;
@@ -42,9 +47,16 @@ for (const code of ["UPSTREAM_TIMEOUT", "INVALID_OUTPUT"]) {
     await expect.poll(() => configRequests).toBeGreaterThan(0);
     const initialRequests = configRequests;
     await chat.getByRole("textbox").fill("Draw a plan");
+    const chatWrite = waitForChatWrite(page);
     await chat.getByRole("button", { name: "Send" }).click();
     await expect(chat.getByText(/Fixture generation failure/)).toBeVisible();
     await expect.poll(() => configRequests).toBeGreaterThan(initialRequests);
+    const response = await chatWrite;
+    expect(response.status()).toBe(503);
+    expect(response.request().postDataJSON()).toMatchObject({ messages: [
+      { role: "user", content: "Draw a plan" },
+      { role: "assistant", status: "error", errorCode: code },
+    ] });
   });
 }
 
@@ -62,6 +74,7 @@ test("shows actual sample coverage before sending the exact quoted passages", as
   await expect(hint).toBeVisible();
   const displayed = await hint.innerText();
   const request = page.waitForRequest("**/api/ai/stream");
+  const chatWrite = waitForChatWrite(page);
   await page.getByRole("button", { name: "Start", exact: true }).click();
   const { sourcePassages } = (await request).postDataJSON() as { sourcePassages: { quote: string }[] };
   expect(sourcePassages).toHaveLength(24);
@@ -70,6 +83,11 @@ test("shows actual sample coverage before sending the exact quoted passages", as
   const used = sourcePassages.reduce((sum, passage) => sum + compactLength(passage.quote), 0);
   expect(displayed).toContain(`${used}/${compactLength(pastedReport)}`);
   await expect(page.getByRole("treeitem", { name: /^Sales review,/ })).toBeVisible();
+  const response = await chatWrite;
+  expect(response.status()).toBe(503);
+  const { messages } = response.request().postDataJSON();
+  expect(messages).toMatchObject([{ role: "user" }, { role: "assistant", status: "done" }]);
+  expect(messages[1]).not.toHaveProperty("requestSourcePassages");
 });
 
 test("can move the complete pasted report into manual selection without sending it", async ({ page }) => {
