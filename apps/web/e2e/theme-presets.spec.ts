@@ -335,3 +335,19 @@ test.describe("journal template on desktop", () => {
     ))).toBe(true);
   });
 });
+
+test("the sandbox localizes a fresh template without translating the current map", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.goto("/sandbox");
+  const canvas = page.getByRole("application");
+  const root = canvas.getByRole("treeitem", { name: /^Central Topic/ });
+  await expect(root).toBeVisible();
+  await expect(canvas.getByRole("treeitem", { name: /^Key insights/ })).toBeVisible();
+  await page.getByRole("button", { name: "Switch language" }).click();
+  await page.getByRole("menuitemradio", { name: /简体中文/ }).click();
+  await expect(root).toBeVisible();
+  await page.getByRole("button", { name: "重置画布", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "重置画布", exact: true }).click();
+  await expect(canvas.getByRole("treeitem", { name: /^中心主题/ })).toBeVisible();
+  await expect(canvas.getByRole("treeitem", { name: /^关键洞察/ })).toBeVisible();
+});

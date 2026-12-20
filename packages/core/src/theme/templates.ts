@@ -11,7 +11,7 @@ import {
   type SkeletonId,
 } from "../model/document.js";
 import { BLOCK_PRINT_THEME, JOURNAL_THEME } from "./presets.js";
-import { nightSky, posterWorkshop, trailNotes, type StarterTopics } from "./starter-topics.js";
+import { nightSky, organicTopics, posterWorkshop, trailNotes, type StarterTopics } from "./starter-topics.js";
 
 export interface MindmapTemplate {
   id: string;
@@ -55,31 +55,18 @@ export const TEMPLATES: MindmapTemplate[] = [
     structure: "mindmap",
     skeletonId: "xmind-organic",
     paletteId: "workspace",
-    create: () =>
-      createDocument(
-        [
-          createSheet(
-            "sheet-1",
-            "中心主题",
-            createTopic("root", "中心主题", {
-              children: [
-                createTopic("b1", "核心思路", {
-                  children: [createTopic("b1-1", "关键洞察"), createTopic("b1-2", "行动方案")],
-                }),
-                createTopic("b2", "目标拆解", {
-                  children: [createTopic("b2-1", "短期里程碑"), createTopic("b2-2", "长期愿景")],
-                }),
-                createTopic("b3", "资源与风险", {
-                  children: [createTopic("b3-1", "核心资源"), createTopic("b3-2", "潜在风险")],
-                }),
-                createTopic("b4", "复盘与迭代"),
-              ],
-            }),
-            { structure: "mindmap", direction: "bilateral" },
-          ),
-        ],
+    create: () => {
+      const { title, branches, review } = organicTopics[getLocale()];
+      const children = branches.map(([label, first, second], index) => {
+        const branch = `b${index + 1}`;
+        return createTopic(branch, label, { children: [createTopic(`${branch}-1`, first), createTopic(`${branch}-2`, second)] });
+      });
+      children.push(createTopic("b4", review));
+      return createDocument(
+        [createSheet("sheet-1", title, createTopic("root", title, { children }), { structure: "mindmap", direction: "bilateral" })],
         { skeletonId: "xmind-organic", paletteId: "workspace", rainbowBranches: true, handdrawn: false },
-      ),
+      );
+    },
   },
   {
     id: "year-journal",
