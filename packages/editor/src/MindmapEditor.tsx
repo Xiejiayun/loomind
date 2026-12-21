@@ -43,7 +43,7 @@ import { EvidenceDrawer } from "./chrome/EvidenceDrawer.js";
 import { VideoPreviewPlayer, type VideoPreviewTarget } from "./chrome/VideoPreviewPlayer.js";
 import { captureDecisionBriefSnapshot, type SavedDocumentRevisionResolver } from "./chrome/decision-brief-snapshot.js";
 import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
-import { findTopicsInSheet } from "./chrome/find-replace.js";
+import { findAncestorTopicIds, findTopicsInSheet } from "./chrome/find-replace.js";
 import { FindReplaceBar } from "./chrome/FindReplaceBar.js";
 import { resolveInitialLeftPanel, type LeftPanelMode } from "./chrome/left-panel.js";
 import { SheetBar } from "./chrome/SheetBar.js";
@@ -837,16 +837,18 @@ const MindmapEditorInner: React.FC<
     [dispatch, activeSheet.id],
   );
 
+  const layoutRef = useRef(layout);
+  React.useLayoutEffect(() => { layoutRef.current = layout; }, [layout]);
   const focusTopicOnCanvas = useCallback(
     (topicId: string) => {
-      const node = layout.nodes.get(topicId);
+      const node = layoutRef.current.nodes.get(topicId);
       if (!node) return;
       const rect = viewportRef.current?.getBoundingClientRect();
-      const vw = Math.max(320, rect?.width ?? window.innerWidth - 360);
-      const vh = Math.max(320, rect?.height ?? window.innerHeight - 80);
+      const vw = rect?.width || window.innerWidth;
+      const vh = rect?.height || window.innerHeight;
       setCamera(computeCenterCameraForBox(node.contentBox, storeApi.getState().camera.scale, vw, vh));
     },
-    [layout, storeApi, setCamera],
+    [storeApi, setCamera],
   );
 
   const appliedInitialFocusRef = useRef<string | undefined>(undefined);
@@ -943,45 +945,70 @@ const MindmapEditorInner: React.FC<
     };
   }, [externalCameraTarget, doc.activeSheetId, doc.sheets, dispatch, setCamera]);
 
+  const [topicTarget, setTopicTarget] = useState<{ topicId: string; focus: boolean; follow: boolean } | null>(null);
+  const revealTopic = useCallback((topicId: string, options: {
+    sheetId?: string; focus?: boolean; follow?: boolean; coalesceKey?: string;
+  } = {}) => {
+    const state = storeApi.getState();
+    const sheet = state.doc.sheets.find(candidate =>
+      (!options.sheetId || candidate.id === options.sheetId) && findTopicLocation(candidate, topicId));
+    if (!sheet) return false;
+    const switching = sheet.id !== state.doc.activeSheetId;
+    if (options.follow) suppressNextCameraBroadcastRef.current = true;
+    if (switching) state.dispatch({ type: "sheet/switch", sheetId: sheet.id });
+    if (switching || !layoutRef.current.nodes.has(topicId)) {
+      const ancestors = findAncestorTopicIds(sheet, topicId);
+      const drillIndex = !switching && state.drillRootId ? ancestors.indexOf(state.drillRootId) : -1;
+      if (state.drillRootId && drillIndex < 0) state.setDrillRootId(null);
+      const commands = ancestors.slice(Math.max(0, drillIndex))
+        .filter(id => findTopicLocation(sheet, id)?.topic.collapsed)
+        .map(id => ({ type: "topic/toggleCollapse" as const, sheetId: sheet.id, topicId: id, collapsed: false }));
+      if (readOnly) {
+        for (const command of commands) state.dispatch(command);
+      } else if (commands.length) {
+        state.dispatch({ type: "batch", sheetId: sheet.id, commands },
+          options.coalesceKey ? { coalesceKey: options.coalesceKey, coalesceWindowMs: null } : undefined);
+      }
+    }
+    if (state.viewMode !== "canvas") state.setViewMode("canvas");
+    state.selectTopics([topicId]);
+    setTopicTarget({ topicId, focus: Boolean(options.focus), follow: Boolean(options.follow) });
+    return true;
+  }, [readOnly, storeApi]);
+
+  React.useLayoutEffect(() => {
+    if (!topicTarget) return;
+    const { topicId, focus, follow } = topicTarget;
+    if (follow) suppressNextCameraBroadcastRef.current = true;
+    focusTopicOnCanvas(topicId);
+    if (!focus && !follow) return;
+    const frame = requestAnimationFrame(() => {
+      if (follow) suppressNextCameraBroadcastRef.current = false;
+      if (!focus) return;
+      const focused = document.activeElement;
+      if (focused && focused !== document.body && focused !== document.documentElement) return;
+      viewportRef.current?.querySelector<HTMLElement>(
+        `[data-topic-id="${CSS.escape(topicId)}"][aria-selected="true"]`,
+      )?.focus({ preventScroll: true });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (follow) suppressNextCameraBroadcastRef.current = false;
+    };
+  }, [topicTarget, focusTopicOnCanvas]);
+
   const appliedFocusNonceRef = useRef<number>(-1);
   useEffect(() => {
     if (!focusTopicRequest || focusTopicRequest.nonce === appliedFocusNonceRef.current) return;
-    const targetSheet = focusTopicRequest.sheetId
-      ? doc.sheets.find((s) => s.id === focusTopicRequest.sheetId && Boolean(findTopicLocation(s, focusTopicRequest.topicId)))
-      : doc.sheets.find((s) => Boolean(findTopicLocation(s, focusTopicRequest.topicId)));
-    if (!targetSheet) return;
-    appliedFocusNonceRef.current = focusTopicRequest.nonce;
-    suppressNextCameraBroadcastRef.current = true;
-    if (targetSheet.id !== doc.activeSheetId) {
-      dispatch({ type: "sheet/switch", sheetId: targetSheet.id });
+    if (revealTopic(focusTopicRequest.topicId, { sheetId: focusTopicRequest.sheetId, follow: true })) {
+      appliedFocusNonceRef.current = focusTopicRequest.nonce;
     }
-    if (viewMode !== "canvas") setViewMode("canvas");
-    selectTopics([focusTopicRequest.topicId]);
-    let releaseRaf = 0;
-    const focusRaf = requestAnimationFrame(() => {
-      focusTopicOnCanvas(focusTopicRequest.topicId);
-      releaseRaf = requestAnimationFrame(() => {
-        suppressNextCameraBroadcastRef.current = false;
-      });
-    });
-    return () => {
-      cancelAnimationFrame(focusRaf);
-      if (releaseRaf) cancelAnimationFrame(releaseRaf);
-      suppressNextCameraBroadcastRef.current = false;
-    };
-  }, [focusTopicRequest, doc.sheets, doc.activeSheetId, viewMode, setViewMode, dispatch, selectTopics, focusTopicOnCanvas]);
+  }, [focusTopicRequest, doc.sheets, revealTopic]);
 
   useEffect(() => {
     if (!initialFocusTopicId || appliedInitialFocusRef.current === initialFocusTopicId) return;
-    const targetSheet = doc.sheets.find((s) => Boolean(findTopicLocation(s, initialFocusTopicId)));
-    if (!targetSheet) return;
-    appliedInitialFocusRef.current = initialFocusTopicId;
-    if (targetSheet.id !== doc.activeSheetId) {
-      dispatch({ type: "sheet/switch", sheetId: targetSheet.id });
-    }
-    selectTopics([initialFocusTopicId]);
-    requestAnimationFrame(() => focusTopicOnCanvas(initialFocusTopicId));
-  }, [initialFocusTopicId, doc.sheets, doc.activeSheetId, dispatch, selectTopics, focusTopicOnCanvas]);
+    if (revealTopic(initialFocusTopicId)) appliedInitialFocusRef.current = initialFocusTopicId;
+  }, [initialFocusTopicId, doc.sheets, revealTopic]);
 
   // Global editor shortcuts & topmost Escape stack:
   // contextMenu > CommandK > FindReplaceBar > ZenMode (all paused while PitchMode is active)
@@ -1289,7 +1316,7 @@ const MindmapEditorInner: React.FC<
                 onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
                 onToggleShowReplace={() => setShowReplace((v) => !v)}
                 onActiveTopicChange={setFindTargetId}
-                onFocusTopic={focusTopicOnCanvas}
+                onFocusTopic={(topicId, coalesceKey) => revealTopic(topicId, { sheetId: activeSheet.id, coalesceKey })}
                 onClose={() => setFindOpen(false)}
               />
               {!readOnly && (
@@ -1390,6 +1417,7 @@ const MindmapEditorInner: React.FC<
             isDark={isDark}
             readOnly={readOnly}
             onOpenChange={setCmdkOpen}
+            onJumpToTopic={topicId => revealTopic(topicId, { sheetId: activeSheet.id, focus: true })}
             onOpenThemeStudio={openThemeStudio}
             layout={layout}
             editorRootRef={editorRootRef}

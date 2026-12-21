@@ -13,7 +13,6 @@ import {
   type MindmapStructure,
 } from "@loomind/core";
 import {
-  computeCenterCameraForBox,
   computeFitCameraForBounds,
   resetZoomCentered,
   stepZoomCamera,
@@ -26,6 +25,7 @@ export interface CommandKProps {
   isDark?: boolean;
   readOnly?: boolean;
   onOpenChange: (open: boolean) => void;
+  onJumpToTopic: (topicId: string) => void;
   layout: MindmapLayoutResult;
   editorRootRef?: React.RefObject<HTMLDivElement | null>;
   viewportRef?: React.RefObject<HTMLDivElement | null>;
@@ -88,6 +88,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
   isDark = false,
   readOnly = false,
   onOpenChange,
+  onJumpToTopic,
   layout,
   viewportRef,
   onOpenFind,
@@ -96,7 +97,6 @@ const CommandKDialog: React.FC<CommandKProps> = ({
 }) => {
   const doc = useMindmapStore((s) => s.doc);
   const dispatch = useMindmapStore((s) => s.dispatch);
-  const selectTopics = useMindmapStore((s) => s.selectTopics);
   const setCamera = useMindmapStore((s) => s.setCamera);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
@@ -166,21 +166,8 @@ const CommandKDialog: React.FC<CommandKProps> = ({
 
   const jumpToTopic = (topicId: string) => {
     skipFocusRestoreRef.current = true;
-    selectTopics([topicId]);
-    const node = layout.nodes.get(topicId);
-    if (node) {
-      const rect = viewportRef?.current?.getBoundingClientRect();
-      const vw = rect?.width || window.innerWidth;
-      const vh = rect?.height || window.innerHeight;
-      setCamera(computeCenterCameraForBox(node.contentBox, camera.scale, vw, vh));
-    }
+    onJumpToTopic(topicId);
     onOpenChange(false);
-    requestAnimationFrame(() => {
-      const focused = document.activeElement;
-      if (focused && focused !== document.body && focused !== document.documentElement) return;
-      const el = viewportRef?.current?.querySelector<HTMLElement>(`[data-topic-id="${CSS.escape(topicId)}"][aria-selected="true"]`);
-      el?.focus({ preventScroll: true });
-    });
   };
 
   const itemCls =
