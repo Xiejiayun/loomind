@@ -810,6 +810,7 @@ function EditableEditor({
         proposalRecoveryPersistence={proposalRecoveryPersistence}
         onDecisionTaskEvent={onDecisionTaskEvent}
         onDocumentChange={loroReady.ctor ? undefined : edit}
+        warnOnUncommittedEdits
         remotePeers={remotePeers}
         onSelectionChange={handleSelectionChange}
         onViewportChange={handleViewportChange}

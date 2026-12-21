@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import TextStyle from "@tiptap/extension-text-style";
@@ -7,6 +7,7 @@ import Highlight from "@tiptap/extension-highlight";
 import Link from "@tiptap/extension-link";
 import { Bold, Code, Highlighter, Italic, RemoveFormatting, Strikethrough } from "lucide-react";
 import type { RichTextDoc } from "@loomind/core";
+import { InlineEditWarningContext, PendingInlineEdit } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import {
   DEFAULT_HIGHLIGHT_HEX8,
@@ -34,6 +35,8 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
   onCancel,
 }) => {
   const committedRef = useRef(false);
+  const [originalContent] = useState(() => richTextDocToTipTapJson(initialDoc));
+  const warnOnEdit = useContext(InlineEditWarningContext);
   const [hasSelection, setHasSelection] = useState(false);
   const { t } = useEditorI18n();
 
@@ -54,12 +57,18 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
     ],
     content: initialChar
       ? { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: initialChar }] }] }
-      : richTextDocToTipTapJson(initialDoc),
+      : originalContent,
     autofocus: false,
+    shouldRerenderOnTransaction: true,
     onSelectionUpdate: ({ editor: ed }) => {
       setHasSelection(!ed.state.selection.empty);
     },
   });
+
+  const originalDoc = useMemo(
+    () => warnOnEdit ? editor?.schema.nodeFromJSON(originalContent) : null,
+    [editor, originalContent, warnOnEdit],
+  );
 
   useLayoutEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -105,6 +114,7 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
         }
       }}
     >
+      {editor && originalDoc && !editor.state.doc.eq(originalDoc) && <PendingInlineEdit />}
       {/* Floating Rich Text Format Bubble — only appears when text is selected */}
       {editor && hasSelection && (
         <div

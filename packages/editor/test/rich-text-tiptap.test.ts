@@ -75,6 +75,22 @@ describe("parseCssColorToHex8", () => {
 });
 
 describe("TipTap rich text round-trip (real TipTap schema)", () => {
+  it("can compare an imported title containing empty runs without losing paragraphs or marks", () => {
+    const schema = createTopicEditorSchema();
+    const title = RichTextDocSchema.parse({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "" }] },
+        { type: "paragraph", content: [{ type: "text", text: "Keep", marks: [{ type: "bold" }] }, { type: "text", text: "" }] },
+      ],
+    });
+    const baseline = schema.nodeFromJSON(richTextDocToTipTapJson(title));
+    expect(baseline.childCount).toBe(2);
+    expect(baseline.firstChild?.childCount).toBe(0);
+    expect(baseline.lastChild?.firstChild?.marks[0].type.name).toBe("bold");
+    expect(richTextToPlainText(normalizeTipTapJson(baseline.toJSON()))).toBe("\nKeep");
+  });
+
   it("normalizes highlight color from TipTap and preserves it across re-entering edit mode", () => {
     const schema = createTopicEditorSchema();
     const fromButton = schema

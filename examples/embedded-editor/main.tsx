@@ -11,7 +11,7 @@ function App() {
   return (
     <>
       <div style={{ height: "75vh" }}>
-        <MindmapEditor initialDoc={initialDoc} onDocumentChange={setDoc} locale="zh" />
+        <MindmapEditor initialDoc={initialDoc} onDocumentChange={setDoc} warnOnUncommittedEdits locale="zh" />
       </div>
       <pre aria-label="Markdown">{exportToMarkdown(doc)}</pre>
     </>

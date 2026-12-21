@@ -2,7 +2,7 @@ import React, { useRef, useState } from "react";
 import { Map, Maximize, Minus, Plus, X } from "lucide-react";
 import { createSheet, generateId, type MindmapLayoutResult } from "@loomind/core";
 import { computeFitCameraForBounds, resetZoomCentered, stepZoomCamera } from "../canvas/viewport-camera.js";
-import { useMindmapStore, useMindmapStoreApi } from "../context.js";
+import { PendingInlineEdit, useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { isImeComposingEvent } from "./input-guards.js";
 
@@ -130,6 +130,7 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
                   : "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
               }`}
             >
+              {renamingId === s.id && (renameText.trim() || s.title) !== s.title && <PendingInlineEdit />}
               {renamingId === s.id ? (
                 <input
                   value={renameText}

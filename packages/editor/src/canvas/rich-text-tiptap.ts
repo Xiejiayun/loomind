@@ -226,7 +226,7 @@ export function richTextDocToTipTapJson(doc: RichTextDoc): Record<string, unknow
       type: "paragraph",
       ...(p.content && p.content.length > 0
         ? {
-            content: p.content.map((node) => ({
+            content: p.content.filter(node => node.text.length > 0).map((node) => ({
               type: "text",
               text: node.text,
               ...(node.marks && node.marks.length > 0
