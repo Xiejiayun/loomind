@@ -69,6 +69,7 @@ export function SandboxApp({
     warnings: string[];
   } | null>(null);
 
+  const hostRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatMessagesRef = useRef<AiChatMessage[]>([]);
   const dirty = useRef(false);
@@ -95,11 +96,18 @@ export function SandboxApp({
     const saveWhenHidden = () => {
       if (document.visibilityState === "hidden") saveDraft();
     };
+    const saveOnPageHide = () => {
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && hostRef.current?.contains(focused) && focused.closest("[data-topic-id] [data-topic-title]")) {
+        focused.blur();
+      }
+      saveDraft();
+    };
     document.addEventListener("visibilitychange", saveWhenHidden);
-    window.addEventListener("pagehide", saveDraft);
+    window.addEventListener("pagehide", saveOnPageHide);
     return () => {
       document.removeEventListener("visibilitychange", saveWhenHidden);
-      window.removeEventListener("pagehide", saveDraft);
+      window.removeEventListener("pagehide", saveOnPageHide);
       unsub();
       window.clearTimeout(timer);
       saveDraft();
@@ -181,7 +189,7 @@ export function SandboxApp({
   }
 
   return (
-    <div className="lm-editor-host lm-sandbox-host">
+    <div ref={hostRef} className="lm-editor-host lm-sandbox-host">
       {(notice || draftFailed || handoffFailed) && (
         <div className="lm-editor-alerts">
           {(draftFailed || handoffFailed) && (

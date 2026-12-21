@@ -32,6 +32,30 @@ test("Enter saves exactly the typed paragraphs, Shift+Enter adds a line, and Esc
   await expect(paragraphs).toHaveText(expectedText);
 });
 
+test("sandbox reload saves the focused rich title but not an edit canceled with Escape", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.goto("/sandbox");
+  const topic = page.getByRole("application").getByRole("treeitem").first();
+  const field = topic.locator(".ProseMirror[contenteditable=true]");
+  await topic.dblclick();
+  await expect(field).toBeFocused();
+  await field.fill("Keep this live title");
+  await field.press("ControlOrMeta+a");
+  await field.press("ControlOrMeta+b");
+  await expect(field.locator("strong")).toHaveText("Keep this live title");
+  await expect(field).toBeFocused();
+  await page.reload();
+  await expect(topic.locator("strong")).toHaveText("Keep this live title");
+
+  await topic.dblclick();
+  await expect(field).toBeFocused();
+  await field.fill("Discard this edit");
+  await field.press("Escape");
+  await expect(field).toHaveCount(0);
+  await page.reload();
+  await expect(topic.locator("strong")).toHaveText("Keep this live title");
+});
+
 test("an unavailable rich editor still allows offline edits without discarding formatting", async ({ page, context }) => {
   const draft = createDocument();
   draft.sheets[0].rootTopic.title.content[0].content = [
@@ -53,10 +77,10 @@ test("an unavailable rich editor still allows offline edits without discarding f
   await expect.poll(() => navigations).toBe(2);
   const topic = page.getByRole("application").getByRole("treeitem").first();
   await expect(topic).toContainText("Keep draft");
+  const field = topic.getByRole("textbox", { name: "Plain text only" });
   await context.setOffline(true);
   try {
     await topic.dblclick();
-    const field = topic.getByRole("textbox", { name: "Plain text only" });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue("Keep draft");
     await field.fill("Canceled");
@@ -87,4 +111,9 @@ test("an unavailable rich editor still allows offline edits without discarding f
   } finally {
     await context.setOffline(false);
   }
+  await topic.dblclick();
+  await expect(field).toBeFocused();
+  await field.fill("Still typing before reload");
+  await page.reload();
+  await expect(topic).toContainText("Still typing before reload");
 });
