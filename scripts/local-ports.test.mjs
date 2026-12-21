@@ -51,3 +51,16 @@ test("reject invalid, colliding and overflowing ports before starting a process"
   }
   assert.throws(() => localWorkerArgs("remote", {}), /Unknown local/);
 });
+
+test("Playwright rejects browser-blocked preview ports without changing the worktree's local database", () => {
+  for (const port of [5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]) {
+    const offset = String(port - 4197);
+    const env = { LOOMIND_PORT_OFFSET: offset };
+    assert.throws(() => resolveLocalPorts(env, { forPlaywright: true }), new RegExp(`LOOMIND_PORT_OFFSET=${offset}.*${port}`));
+    assert.ok(localWorkerArgs("db", env).includes(`.wrangler/state-${offset}`));
+  }
+  for (const port of [4197, 5059, 5062, 5999, 6001, 6664, 6670, 10081, 60503]) {
+    const env = { LOOMIND_PORT_OFFSET: String(port - 4197) };
+    assert.deepEqual(resolveLocalPorts(env, { forPlaywright: true }), resolveLocalPorts(env));
+  }
+});

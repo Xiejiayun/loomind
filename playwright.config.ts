@@ -1,7 +1,7 @@
 import { defineConfig } from "@playwright/test";
 import { resolveLocalPorts } from "./scripts/local-ports.mjs";
 
-const { previewOrigin: baseURL, previewPort } = resolveLocalPorts();
+const { previewOrigin: baseURL, previewPort } = resolveLocalPorts(process.env, { forPlaywright: true });
 
 export default defineConfig({
   testDir: "./apps/web/e2e",
