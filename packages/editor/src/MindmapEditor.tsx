@@ -417,9 +417,10 @@ const MindmapEditorInner: React.FC<
     }
   }, [initialAiPrompt, initialAiPayload, initialLeftPanel, initialRightPanel, readOnly, isLeftPanelControlled, setLeftPanel]);
 
-  // Auto-collapse irrelevant right Format panel & duplicate left outline in fullscreen Outline mode
+  const [findOpen, setFindOpen] = useState(false);
   useEffect(() => {
     if (viewMode === "outline") {
+      setFindOpen(false);
       setFormatPanelOpen(false);
       setLeftPanel((prev) => (prev === "outline" ? "none" : prev));
     }
@@ -439,7 +440,6 @@ const MindmapEditorInner: React.FC<
   const [fileAction, setFileAction] = useState<"import" | "export" | null>(null);
   const [deliverySnapshot, setDeliverySnapshot] = useState<DeliverableSnapshot | null>(() => initialDecisionBriefOpen
     ? captureDecisionBriefSnapshot(doc, { mapId }, getSavedDocumentRevision) : null);
-  const [findOpen, setFindOpen] = useState(false);
   const [showReplace, setShowReplace] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [replaceText, setReplaceText] = useState("");
@@ -729,6 +729,22 @@ const MindmapEditorInner: React.FC<
     if (formatCoversLeft) setFormatPanelOpen(false);
     setLeftPanel((prev) => (prev === "ai" && !formatCoversLeft && !zenMode ? "none" : "ai"));
   }, [canOpenAiPanel, zenMode, setZenMode, formatCoversLeft, setFormatPanelOpen, setLeftPanel]);
+
+  const outlineFilterRef = useRef<HTMLInputElement>(null);
+  const openFind = useCallback((replace: boolean) => {
+    if (viewMode === "outline") {
+      if (!replace && outlineFilterRef.current) {
+        outlineFilterRef.current.focus();
+        outlineFilterRef.current.select();
+        return;
+      }
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && editorRootRef.current?.contains(focused)) focused.blur();
+      setViewMode("canvas");
+    }
+    setFindOpen(true);
+    setShowReplace(replace);
+  }, [viewMode, setViewMode]);
 
   const toggleOutlineSidebar = useCallback(() => {
     if (formatCoversLeft) setFormatPanelOpen(false);
@@ -1064,12 +1080,8 @@ const MindmapEditorInner: React.FC<
         return;
       }
       e.preventDefault();
-      if (action === "find") {
-        setFindOpen(true);
-        setShowReplace(false);
-      } else if (action === "replace") {
-        setFindOpen(true);
-        setShowReplace(true);
+      if (action === "find" || action === "replace") {
+        openFind(action === "replace");
       } else if (action === "toggle-ai") {
         toggleAiPanel();
       } else if (action === "toggle-outline") {
@@ -1081,7 +1093,7 @@ const MindmapEditorInner: React.FC<
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zenMode, pitchMode, connectSourceId, contextMenu, cmdkOpen, findOpen, evidenceTopicId, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
+  }, [zenMode, pitchMode, connectSourceId, contextMenu, cmdkOpen, findOpen, openFind, evidenceTopicId, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
 
   const handleStartConnectRelationship = useCallback((tid: string) => {
     setConnectSourceId(tid);
@@ -1339,7 +1351,7 @@ const MindmapEditorInner: React.FC<
             </>
           ) : (
             <EditorErrorBoundary label={t.outliner.fullTitle}>
-              <LazyOutlinerView variant="full" isDark={isDark} readOnly={readOnly} />
+              <LazyOutlinerView variant="full" isDark={isDark} readOnly={readOnly} filterInputRef={outlineFilterRef} />
             </EditorErrorBoundary>
           )}
         </div>
@@ -1428,10 +1440,7 @@ const MindmapEditorInner: React.FC<
             layout={layout}
             editorRootRef={editorRootRef}
             viewportRef={viewportRef}
-            onOpenFind={() => {
-              setFindOpen(true);
-              setShowReplace(!readOnly);
-            }}
+            onOpenFind={() => openFind(!readOnly)}
             onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
           />
         </EditorErrorBoundary>
