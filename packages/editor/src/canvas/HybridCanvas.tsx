@@ -1537,9 +1537,25 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     [dispatch, sheet.id],
   );
 
+  const pendingTopicLink = useRef<{ sheetId: string; topicId: string } | null>(null);
+  useLayoutEffect(() => {
+    const target = pendingTopicLink.current;
+    if (!target) return;
+    pendingTopicLink.current = null;
+    if (sheet.id !== target.sheetId || selectedTopicIds[0] !== target.topicId) return;
+    const node = layout.nodes.get(target.topicId);
+    if (!node) return;
+    const pan = computePanToRevealNode(node, cameraRef.current, viewportSize);
+    if (!pan) return;
+    userMovedCameraRef.current = true;
+    const next = { ...cameraRef.current, ...pan };
+    applyTransformDom(next);
+    setCamera(next);
+  }, [sheet.id, selectedTopicIds, layout, viewportSize, applyTransformDom, setCamera]);
+
   const handleNavigateHref = useCallback(
     (href: NonNullable<MindmapTopic["href"]>) => {
-      const { doc: curDoc, sheet: curSheet, topicMap: curTopicMap, layout: curLayout, viewportSize: curVp } = sceneRef.current;
+      const { doc: curDoc, sheet: curSheet, topicMap: curTopicMap } = sceneRef.current;
       if (href.kind === "mapTopic") {
         onNavigateCrossMapHref?.(href.mapId, href.target);
         return;
@@ -1556,31 +1572,21 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
           ? curSheet
           : curDoc.sheets.find((s) => s.id !== curSheet.id && Boolean(findTopicLocation(s, href.target)));
       if (!targetSheet) return;
-      if (targetSheet.id !== curSheet.id) {
-        dispatch({ type: "sheet/switch", sheetId: targetSheet.id });
+      const switching = targetSheet.id !== curSheet.id;
+      if (switching && dispatch({ type: "sheet/switch", sheetId: targetSheet.id })) return;
+      const ancestors = findAncestorTopicIds(targetSheet, href.target);
+      if (drillRootId && (switching || (href.target !== drillRootId && !ancestors.includes(drillRootId)))) {
+        setDrillRootId(null);
       }
-      const targetMap = targetSheet.id === curSheet.id ? curTopicMap : collectAllTopics(targetSheet);
-      for (const ancId of findAncestorTopicIds(targetSheet, href.target)) {
-        if (targetMap.get(ancId)?.collapsed) {
-          dispatch({ type: "topic/toggleCollapse", sheetId: targetSheet.id, topicId: ancId, collapsed: false });
-        }
+      const targetMap = switching ? collectAllTopics(targetSheet) : curTopicMap;
+      for (const ancestorId of ancestors) {
+        if (!targetMap.get(ancestorId)?.collapsed) continue;
+        if (dispatch({ type: "topic/toggleCollapse", sheetId: targetSheet.id, topicId: ancestorId, collapsed: false })) return;
       }
+      pendingTopicLink.current = { sheetId: targetSheet.id, topicId: href.target };
       selectTopics([href.target]);
-      if (targetSheet.id === curSheet.id) {
-        const node = curLayout.nodes.get(href.target);
-        if (node) {
-          const pan = computePanToRevealNode(node, cameraRef.current, curVp);
-          if (pan) {
-            userMovedCameraRef.current = true;
-            const nextCam = { ...cameraRef.current, ...pan };
-            cameraRef.current = nextCam;
-            applyTransformDom(nextCam);
-            setCamera(nextCam);
-          }
-        }
-      }
     },
-    [dispatch, selectTopics, applyTransformDom, setCamera, onNavigateCrossMapHref],
+    [dispatch, drillRootId, setDrillRootId, selectTopics, onNavigateCrossMapHref],
   );
 
   const handleContextMenuTopic = useCallback(
