@@ -37,7 +37,7 @@ async function expectResult(page: Page) {
   const canvas = page.getByRole("application");
   const result = canvas.locator('[data-topic-id="result"]');
   await expect(result).toHaveAttribute("aria-selected", "true");
-  await expect(result).toBeInViewport({ ratio: 1 });
+  await expect(result).toBeInViewport();
   await expect(canvas.locator('[data-topic-id="extra"]')).toHaveCount(0);
   await expect.poll(async () => {
     const viewport = (await canvas.boundingBox())!;
@@ -45,6 +45,13 @@ async function expectResult(page: Page) {
     return Math.hypot(topic.x + topic.width / 2 - viewport.x - viewport.width / 2,
       topic.y + topic.height / 2 - viewport.y - viewport.height / 2);
   }).toBeLessThan(3);
+  const screen = page.viewportSize()!;
+  const viewport = (await canvas.boundingBox())!;
+  const topic = (await result.boundingBox())!;
+  expect(topic.x).toBeGreaterThanOrEqual(Math.max(0, viewport.x));
+  expect(topic.y).toBeGreaterThanOrEqual(Math.max(0, viewport.y));
+  expect(topic.x + topic.width).toBeLessThanOrEqual(Math.min(screen.width, viewport.x + viewport.width));
+  expect(topic.y + topic.height).toBeLessThanOrEqual(Math.min(screen.height, viewport.y + viewport.height));
   return result;
 }
 
