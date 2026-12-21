@@ -446,6 +446,16 @@ function PublicLinkControls({ id, owner }: { id: string; owner?: string }) {
   </section>;
 }
 
+interface PendingShareChanges {
+  links: Map<string, ShareSummary | null>;
+  direct: Map<string, DirectShareSummary | null>;
+}
+
+function reconcileInvites<Invite extends { id: string }>(listed: Invite[], changes: Map<string, Invite | null>) {
+  const newer = Array.from(changes.values()).filter((item) => item !== null).reverse();
+  return [...newer, ...listed.filter((item) => !changes.has(item.id))];
+}
+
 export function ShareDialog({ target, owner, onClose, onMemberCountChange, onShareActivity, onOwnershipTransferred }: {
   target: ShareTarget | null;
   owner?: string;
@@ -462,6 +472,7 @@ export function ShareDialog({ target, owner, onClose, onMemberCountChange, onSha
   const [directNotice, setDirectNotice] = useState("");
   const [links, setLinks] = useState<ShareSummary[]>([]);
   const [members, setMembers] = useState<ShareMember[]>([]);
+  const pendingChanges = useRef<PendingShareChanges | null>(null);
   const [created, setCreated] = useState<CreatedShare | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -488,7 +499,8 @@ export function ShareDialog({ target, owner, onClose, onMemberCountChange, onSha
       return;
     }
     if (node && !node.open) node.showModal();
-    let active = true;
+    const changes: PendingShareChanges = { links: new Map(), direct: new Map() };
+    pendingChanges.current = changes;
     setCreated(null);
     setInviteEmail("");
     setDirectNotice("");
@@ -501,22 +513,26 @@ export function ShareDialog({ target, owner, onClose, onMemberCountChange, onSha
       listShareMembers(targetType, targetId),
       listDirectShares(targetType, targetId),
     ])
-      .then(([nextLinks, nextMembers, nextDirect]) => {
-        if (active) {
-          setLinks(nextLinks);
-          setMembers(nextMembers);
-          setDirectInvites(nextDirect);
-          if (targetName !== undefined) {
-            const targetObj = { type: targetType, id: targetId, name: targetName };
-            onMemberCountChangeRef.current?.(targetObj, nextMembers.length);
-            onShareActivityRef.current?.(targetObj, nextMembers.length > 0 || nextLinks.length > 0 || nextDirect.length > 0);
-          }
+      .then(([listedLinks, nextMembers, listedDirect]) => {
+        if (pendingChanges.current !== changes) return;
+        const nextLinks = reconcileInvites(listedLinks, changes.links);
+        const nextDirect = reconcileInvites(listedDirect, changes.direct);
+        setLinks(nextLinks);
+        setMembers(nextMembers);
+        setDirectInvites(nextDirect);
+        if (targetName !== undefined) {
+          const targetObj = { type: targetType, id: targetId, name: targetName };
+          onMemberCountChangeRef.current?.(targetObj, nextMembers.length);
+          onShareActivityRef.current?.(targetObj, nextMembers.length > 0 || nextLinks.length > 0 || nextDirect.length > 0);
         }
       })
       .catch((reason) => {
-        if (active) setError(reason instanceof Error ? reason.message : getWebMessages().shareDialog.listError);
+        if (pendingChanges.current === changes) setError(reason instanceof Error ? reason.message : getWebMessages().shareDialog.listError);
+      })
+      .finally(() => {
+        if (pendingChanges.current === changes) pendingChanges.current = null;
       });
-    return () => { active = false; };
+    return () => { pendingChanges.current = null; };
   }, [targetType, targetId, targetName]);
 
   async function sendDirectInvite(event: FormEvent) {
@@ -529,6 +545,7 @@ export function ShareDialog({ target, owner, onClose, onMemberCountChange, onSha
     setDirectNotice("");
     try {
       const invite = await createDirectShare(target.type, target.id, email, role);
+      pendingChanges.current?.direct.set(invite.id, invite);
       setDirectInvites((current) => [invite, ...current.filter((item) => item.id !== invite.id)]);
       onShareActivityRef.current?.(target, true);
       setInviteEmail("");
@@ -548,6 +565,7 @@ export function ShareDialog({ target, owner, onClose, onMemberCountChange, onSha
     setDirectNotice("");
     try {
       await revokeDirectShare(invite.id);
+      pendingChanges.current?.direct.set(invite.id, null);
       setDirectInvites((current) => current.filter((item) => item.id !== invite.id));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t.shareDialog.directRevokeError);
@@ -562,8 +580,9 @@ export function ShareDialog({ target, owner, onClose, onMemberCountChange, onSha
     setDirectNotice("");
     try {
       const link = await createShare(target.type, target.id, role);
+      pendingChanges.current?.links.set(link.id, link);
       setCreated(link);
-      setLinks((current) => [link, ...current]);
+      setLinks((current) => [link, ...current.filter((item) => item.id !== link.id)]);
       onShareActivityRef.current?.(target, true);
     } catch (reason) { setError(reason instanceof Error ? reason.message : t.shareDialog.createError); }
     finally { setBusy(false); }
@@ -574,6 +593,7 @@ export function ShareDialog({ target, owner, onClose, onMemberCountChange, onSha
     setError("");
     try {
       await revokeShare(id);
+      pendingChanges.current?.links.set(id, null);
       setLinks((current) => current.filter((link) => link.id !== id));
       if (created?.id === id) setCreated(null);
     } catch (reason) {
