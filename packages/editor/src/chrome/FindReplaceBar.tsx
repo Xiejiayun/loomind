@@ -4,6 +4,7 @@ import { collectAllTopics } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import {
+  replaceAllInSheet,
   buildReplaceCommandsForTopic,
   type TopicSearchMatch,
 } from "./find-replace.js";
@@ -83,23 +84,13 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     if (!topic) return;
     const { commands } = buildReplaceCommandsForTopic(sheet.id, topic, query, replacement, { caseSensitive });
     if (commands.length === 0) return;
-    const replaceKey = `replace:${topic.id}:${Date.now()}`;
-    const rejected = dispatch({ type: "batch", sheetId: sheet.id, commands }, { coalesceKey: replaceKey });
+    const rejected = dispatch({ type: "batch", sheetId: sheet.id, commands });
     if (!rejected && matches.length > 1) stepMatch(1);
   };
 
   const handleReplaceAll = () => {
     if (readOnly || matches.length === 0 || !query) return;
-    const topicMap = collectAllTopics(sheet);
-    const batchKey = `replace-all:${Date.now()}`;
-    for (const match of matches) {
-      const topic = topicMap.get(match.topicId);
-      if (!topic) continue;
-      const { commands } = buildReplaceCommandsForTopic(sheet.id, topic, query, replacement, { caseSensitive });
-      for (const cmd of commands) {
-        dispatch(cmd, { coalesceKey: batchKey });
-      }
-    }
+    replaceAllInSheet(sheet, matches, query, replacement, { caseSensitive }, dispatch);
   };
 
   const inputCls =

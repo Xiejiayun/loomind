@@ -9,10 +9,12 @@ import {
   validateDocumentInvariants,
   type RichTextDoc,
 } from "@loomind/core";
+import { LoroSyncAdapter } from "@loomind/core/loro";
 import {
   buildReplaceCommandsForTopic,
   findAncestorTopicIds,
   findTopicsInSheet,
+  replaceAllInSheet,
   replaceInRichText,
 } from "../src/chrome/find-replace.js";
 
@@ -110,6 +112,64 @@ describe("find-and-replace engine", () => {
     expect(c1.labels).toEqual(["V2"]);
     expect(MindmapDocumentSchema.safeParse(updated).success).toBe(true);
     expect(validateDocumentInvariants(updated)).toEqual([]);
+  });
+
+  for (const Adapter of [LocalImmerSyncAdapter, LoroSyncAdapter]) {
+    it(`publishes the complete sheet replacement once and supports undo and redo (${Adapter.name})`, () => {
+      const sheet = createSheet("sheet", "Sheet", createTopic("root", "Alpha", {
+        children: [createTopic("branch", "Alpha task", {
+          subtitle: "Alpha brief", labels: ["Alpha", "alpha"], note: { format: "markdown", text: "Alpha note" },
+        })],
+      }), { floatingTopics: [createTopic("floating", "Alpha idea")] });
+      const original = createDocument([sheet, createSheet("other", "Other", createTopic("extra", "Alpha"))]);
+      const adapter = new Adapter(original);
+      const changes: string[][] = [];
+      adapter.subscribe((_doc, dirty) => changes.push([...dirty].sort()));
+      const options = { caseSensitive: true };
+      const matches = findTopicsInSheet(sheet, "Alpha", options);
+      replaceAllInSheet(sheet, matches, "Alpha", "Beta", options, adapter.applyCommand.bind(adapter));
+      expect(changes).toEqual([["branch", "floating", "root"]]);
+      const updated = adapter.getDocument();
+      expect(findTopicsInSheet(updated.sheets[0], "Alpha", options)).toEqual([]);
+      expect(findTopicsInSheet(updated.sheets[0], "Beta").map(match => match.totalMatches)).toEqual([1, 4, 1]);
+      expect(updated.sheets[0].rootTopic.children[0].labels).toEqual(["Beta", "alpha"]);
+      expect(updated.sheets[1]).toEqual(original.sheets[1]);
+      adapter.undo();
+      expect(adapter.getDocument()).toEqual(original);
+      expect(adapter.canUndo()).toBe(false);
+      adapter.redo();
+      expect(adapter.getDocument()).toEqual(updated);
+    });
+
+    it(`bounds large replacement batches while retaining a single undo step (${Adapter.name})`, () => {
+      const children = Array.from({ length: 1_500 }, (_, index) => createTopic(`topic-${index}`, "Alpha"));
+      const sheet = createSheet("sheet", "Sheet", createTopic("root", "Root", { children }));
+      const original = createDocument([sheet]);
+      const adapter = new Adapter(original);
+      let updates = 0;
+      adapter.subscribe(() => { updates += 1; });
+      replaceAllInSheet(sheet, findTopicsInSheet(sheet, "Alpha"), "Alpha", "Beta", {}, adapter.applyCommand.bind(adapter));
+      expect(updates).toBeGreaterThan(1);
+      expect(updates).toBeLessThan(10);
+      expect(findTopicsInSheet(adapter.getDocument().sheets[0], "Beta")).toHaveLength(children.length);
+      adapter.undo();
+      expect(adapter.getDocument()).toEqual(original);
+      expect(adapter.canUndo()).toBe(false);
+    });
+  }
+
+  it("stops at the first rejected replacement batch and ignores empty matches", () => {
+    const children = Array.from({ length: 1_500 }, (_, index) => createTopic(`topic-${index}`, "Alpha"));
+    const sheet = createSheet("sheet", "Sheet", createTopic("root", "Root", { children }));
+    let attempts = 0;
+    const reject = () => {
+      attempts += 1;
+      return { code: "INVALID_COMMAND" as const, message: "Rejected" };
+    };
+    replaceAllInSheet(sheet, [], "Alpha", "Beta", {}, reject);
+    expect(attempts).toBe(0);
+    replaceAllInSheet(sheet, findTopicsInSheet(sheet, "Alpha"), "Alpha", "Beta", {}, reject);
+    expect(attempts).toBe(1);
   });
 
   it("returns ancestor chain for auto-expanding collapsed branches", () => {
