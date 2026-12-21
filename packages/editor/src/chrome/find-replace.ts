@@ -75,30 +75,10 @@ export function replaceInRichText(
   const nextContent: RichTextParagraph[] = doc.content.map((para) => {
     if (!para.content || para.content.length === 0) return para;
 
-    // Build character-level ownership to support matches both within a single run and across mark boundaries
-    const fullText = para.content.map((n) => n.text).join("");
+    const fullText = para.content.map(run => run.text).join("");
     re.lastIndex = 0;
-    const matches: Array<{ start: number; end: number }> = [];
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(fullText)) !== null) {
-      matches.push({ start: m.index, end: m.index + m[0].length });
-    }
-    if (matches.length === 0) return para;
-
-    totalCount += matches.length;
-
-    // Flatten runs into segments with start/end offsets
-    const runs: Array<{ start: number; end: number; node: RichTextNode }> = [];
-    let offset = 0;
-    for (const node of para.content) {
-      runs.push({ start: offset, end: offset + node.text.length, node });
-      offset += node.text.length;
-    }
-
-    const marksAt = (pos: number) => {
-      const r = runs.find((run) => pos >= run.start && pos < run.end);
-      return r?.node.marks ? structuredClone(r.node.marks) : undefined;
-    };
+    let match = re.exec(fullText);
+    if (!match) return para;
 
     const outputNodes: RichTextNode[] = [];
     const appendText = (text: string, marks?: RichTextNode["marks"]) => {
@@ -107,27 +87,26 @@ export function replaceInRichText(
       if (prev && JSON.stringify(prev.marks ?? null) === JSON.stringify(marks ?? null)) {
         prev.text += text;
       } else {
-        outputNodes.push(marks && marks.length > 0 ? { type: "text", text, marks } : { type: "text", text });
-      }
-    };
-
-    const appendSliceFromRuns = (sliceStart: number, sliceEnd: number) => {
-      if (sliceStart >= sliceEnd) return;
-      for (const run of runs) {
-        if (run.end <= sliceStart || run.start >= sliceEnd) continue;
-        const s = Math.max(sliceStart, run.start) - run.start;
-        const e = Math.min(sliceEnd, run.end) - run.start;
-        appendText(run.node.text.slice(s, e), run.node.marks ? structuredClone(run.node.marks) : undefined);
+        outputNodes.push(marks?.length ? { type: "text", text, marks: structuredClone(marks) } : { type: "text", text });
       }
     };
 
     let cursor = 0;
-    for (const match of matches) {
-      appendSliceFromRuns(cursor, match.start);
-      appendText(replacement, marksAt(match.start));
-      cursor = match.end;
+    let runEnd = 0;
+    for (const run of para.content) {
+      runEnd += run.text.length;
+      while (match && match.index < runEnd) {
+        appendText(fullText.slice(cursor, match.index), run.marks);
+        appendText(replacement, run.marks);
+        cursor = re.lastIndex;
+        totalCount += 1;
+        match = re.exec(fullText);
+      }
+      if (cursor < runEnd) {
+        appendText(fullText.slice(cursor, runEnd), run.marks);
+        cursor = runEnd;
+      }
     }
-    appendSliceFromRuns(cursor, fullText.length);
 
     return outputNodes.length > 0
       ? { type: "paragraph", content: outputNodes }
