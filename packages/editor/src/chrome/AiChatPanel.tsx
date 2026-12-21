@@ -981,6 +981,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const restoringContext = historyLoading || sourceLoading;
+  const promptBusy = busy || restoringContext;
   const [sourceRequestError, setSourceRequestError] = useState(false);
   const sourceSessionRef = useRef(sourceSession);
   sourceSessionRef.current = sourceSession;
@@ -1306,11 +1308,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
     explicitAction?: NodeAiActionKind | "generate_map",
     extras?: ExecutePromptExtras,
   ) => {
+    if (restoringContext) return;
     const activeSource = extras?.sourceTask && extras.sourcePassages
       ? { task: extras.sourceTask, sourcePassages: extras.sourcePassages, prompt: rawText?.trim() ?? "" }
       : sourceSessionRef.current;
     const priorTaskId = extras?.sourceTaskId ?? [...messagesRef.current].reverse().find((message) => message.sourceTaskId)?.sourceTaskId;
-    if (sourceLoading || historyLoading || sourceError || sourceTaskRestoreRequired || (priorTaskId && !activeSource) ||
+    if (sourceError || sourceTaskRestoreRequired || (priorTaskId && !activeSource) ||
         (extras?.sourceTaskId && activeSource?.task.taskId !== extras.sourceTaskId)) {
       setSourceRequestError(true);
       return;
@@ -2055,7 +2058,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
           {!readOnly && !isGenerationSeed && !trialExhausted && (
             <button
               type="button"
-              disabled={busy}
+              disabled={promptBusy}
               onClick={() => setRegenerateConfirmOpen(true)}
               aria-label={t.aiChat.regenerate}
               title={t.aiChat.regenerate}
@@ -2126,7 +2129,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
                   <button
                     key={idea}
                     type="button"
-                    disabled={busy}
+                    disabled={promptBusy}
                     onClick={() => void executePrompt(idea)}
                     className="group flex items-center justify-between gap-2 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 px-3 py-2 text-left text-[12px] text-[var(--lm-text-primary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)]"
                   >
@@ -2175,7 +2178,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
                 showPivots={showPivots}
                 isExpandedRun={isExpandedRun}
                 isDark={isDark}
-                busy={busy}
+                busy={promptBusy}
                 readOnly={readOnly}
                 imageInsertPending={imageInsertPending}
                 insertedImageUrl={insertedImageUrl}
@@ -2253,7 +2256,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
               {!messages.some((message) => message.sourceTaskId === sourceSession.task.taskId) && (
                 <button
                   type="button"
-                  disabled={busy || sourceLoading || sourceError || historyLoading}
+                  disabled={promptBusy || sourceError}
                   className="mt-2 font-medium text-[var(--lm-iris)] underline underline-offset-2 disabled:opacity-45"
                   onClick={() => void executePrompt(sourceSession.prompt, isGenerationSeed ? "generate_map" : undefined)}
                 >
@@ -2312,7 +2315,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
                       <Popover.Trigger asChild>
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={promptBusy}
                           className={`inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-45 max-md:min-h-8 ${mutedTextCls}`}
                         >
                           <span>{t.aiChat.topicActions}</span>
@@ -2350,6 +2353,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
                 <div className="px-2.5 pb-1 pt-2">
                   <textarea
                     ref={inputRef}
+                    aria-busy={restoringContext}
                     rows={2}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
@@ -2525,7 +2529,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
                                 <Popover.Close asChild>
                                   <button
                                     type="button"
-                                    disabled={busy}
+                                    disabled={promptBusy}
                                     onClick={() => void executePrompt(input, "critique")}
                                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] font-medium text-[var(--lm-text-primary)] transition hover:bg-[var(--lm-bg-hover)] disabled:opacity-45"
                                   >
@@ -2606,7 +2610,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
                     ) : (
                       <button
                         type="button"
-                        disabled={!input.trim() || historyLoading || sourceLoading || sourceError || sourceTaskRestoreRequired || (!sourceSession && messages.some((message) => message.sourceTaskId))}
+                        disabled={!input.trim() || restoringContext || sourceError || sourceTaskRestoreRequired || (!sourceSession && messages.some((message) => message.sourceTaskId))}
                         onClick={() => void executePrompt(input)}
                         aria-label={t.aiChat.sendAria}
                         className="inline-grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[var(--lm-button)] text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-35 max-md:h-9 max-md:w-9"
