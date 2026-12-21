@@ -68,6 +68,34 @@ async function openTopic(page: Page) {
   return topic;
 }
 
+for (const finish of ["Enter", "Escape"]) {
+  test(`${finish} does not steal focus from the next edit or a toolbar control`, async ({ page }) => {
+    const topic = await openTopic(page);
+    await page.keyboard.press("F2");
+    const field = page.locator(".ProseMirror[contenteditable=true]");
+    await expect(field).toBeFocused();
+    const time = new Date("2026-01-01T00:00:00Z");
+    await page.clock.install({ time });
+    await page.clock.pauseAt(time);
+    await field.fill("First edit");
+    await field.press(finish);
+    await expect(field).toHaveCount(0);
+    await page.keyboard.press("F2");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveText(finish === "Enter" ? "First edit" : "First paragraph末尾😀");
+    await page.keyboard.insertText(" provisional");
+    await page.clock.runFor(80);
+    await expect(field).toBeFocused();
+    await field.press(finish);
+    await expect(field).toHaveCount(0);
+    const outside = page.getByRole("button", { name: "Export", exact: true });
+    await outside.focus();
+    await page.clock.runFor(80);
+    await expect(outside).toBeFocused();
+    await expect(topic).toContainText(finish === "Enter" ? "First edit provisional" : "First paragraph末尾😀");
+  });
+}
+
 for (const entry of ["printable", "F2"] as const) {
   test(`${entry} editing places the native caret at the end before more typing`, async ({ page }) => {
     const topic = await openTopic(page);
