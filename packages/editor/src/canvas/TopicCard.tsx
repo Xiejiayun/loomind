@@ -26,11 +26,11 @@ import { buildTopicAriaLabel } from "./a11y.js";
 import { pickReadableTextColor, sanitizeSafeHref } from "./contrast.js";
 import { EquationView } from "./EquationView.js";
 import { resolveInlineAssetImageSrc } from "./image-utils.js";
-import { PlainTopicEditor } from "./PlainTopicEditor.js";
+import { PlainTopicEditor, type PlainTopicEditorMode } from "./PlainTopicEditor.js";
 import { computeHoverOverlayGeometry, computeSelectionOverlay } from "./selection-visual.js";
 import type { TopicEditorProps } from "./TopicEditor.js";
 
-type TopicEditorComponent = React.ComponentType<TopicEditorProps>;
+type TopicEditorComponent = typeof import("./TopicEditor.js").TopicEditor;
 let cachedTopicEditor: TopicEditorComponent | null = null;
 let loadingTopicEditor: Promise<TopicEditorComponent> | null = null;
 
@@ -48,25 +48,26 @@ export function preloadTopicEditor(): Promise<TopicEditorComponent> {
   return loadingTopicEditor;
 }
 
-const LazyTopicEditor: React.FC<TopicEditorProps & { fallback: React.ReactNode }> = ({
-  fallback,
-  ...props
-}) => {
+const LazyTopicEditor: React.FC<TopicEditorProps> = (props) => {
   const [Editor, setEditor] = useState<TopicEditorComponent | null>(() => cachedTopicEditor);
+  const [mode, setMode] = useState<PlainTopicEditorMode | "ready">(() => cachedTopicEditor ? "ready" : "loading");
   useEffect(() => {
-    if (Editor) return;
+    if (Editor || mode !== "loading") return;
     let active = true;
-    void preloadTopicEditor()
-      .then((comp) => {
-        if (active) setEditor(() => comp);
-      })
-      .catch(() => {
-        if (active) setEditor(() => PlainTopicEditor);
-      });
+    void preloadTopicEditor().then(
+      component => { if (active) setEditor(() => component); },
+      () => { if (active) setMode("failed"); },
+    );
     return () => { active = false; };
-  }, [Editor]);
-  if (!Editor) return <>{props.initialChar !== undefined && <PendingInlineEdit />}{fallback}</>;
-  return <Editor {...props} />;
+  }, [Editor, mode]);
+  return (
+    <>
+      {mode !== "ready" && <PlainTopicEditor {...props} mode={mode} onInteract={() => setMode("editing")} />}
+      {Editor && (mode === "loading" || mode === "ready") && (
+        <Editor {...props} onPrepared={mode === "loading" ? () => setMode("ready") : undefined} />
+      )}
+    </>
+  );
 };
 
 function renderRichText(
@@ -641,7 +642,6 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   textColor={textCss}
                   onCommit={(d) => onCommitEdit(topic.id, d)}
                   onCancel={onCancelEdit}
-                  fallback={renderRichText(topic.title, isSingleLineTitle(topic), effectiveDarkBg, surfaceBackdropHex)}
                 />
               ) : (
                 renderRichText(topic.title, isSingleLineTitle(topic), effectiveDarkBg, surfaceBackdropHex)
