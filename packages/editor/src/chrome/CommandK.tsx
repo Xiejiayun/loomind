@@ -19,6 +19,7 @@ import {
 } from "../canvas/viewport-camera.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { isImeComposingEvent } from "./input-guards.js";
 
 export interface CommandKProps {
   open: boolean;
@@ -64,7 +65,7 @@ export const CommandK: React.FC<CommandKProps> = (props) => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || pitchMode) return;
+      if (e.defaultPrevented || isImeComposingEvent(e) || pitchMode) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         if (!open && editorRootRef && !shouldHandleCommandKShortcut(editorRootRef.current)) return;
         e.preventDefault();
@@ -192,7 +193,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
         className="lm-editor-theme w-[560px] max-w-[92vw] overflow-hidden rounded-[20px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] text-[var(--lm-text-primary)] shadow-[0_28px_72px_rgba(0,0,0,0.48)] backdrop-blur-2xl"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
-          if (e.key !== "Tab" || !dialogRef.current) return;
+          if (e.key !== "Tab" || isImeComposingEvent(e) || !dialogRef.current) return;
           const focusable = Array.from(
             dialogRef.current.querySelectorAll<HTMLElement>(
               'input, button:not([disabled]), [tabindex]:not([tabindex="-1"])',
