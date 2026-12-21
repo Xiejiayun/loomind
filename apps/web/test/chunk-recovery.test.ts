@@ -80,6 +80,45 @@ describe("stale chunk / dynamic import recovery", () => {
     }
   });
 
+  it("does not spend the recovery attempt on imports canceled by navigation", async () => {
+    const target = new EventTarget();
+    const storage = createMemoryStorage();
+    const reload = vi.fn();
+    const deps = { storage, reload };
+    const error = new TypeError("Importing a module script failed.");
+    const cleanup = installChunkRecoveryListener(target, deps);
+    try {
+      const leaving = new Event("beforeunload", { cancelable: true });
+      target.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(false);
+      target.dispatchEvent(Object.assign(new Event("vite:preloadError"), { payload: error }));
+      expect(reload).not.toHaveBeenCalled();
+      await expect(importWithChunkRecovery(() => Promise.reject(error), deps)).rejects.toBe(error);
+      expect(storage.data.size).toBe(0);
+
+      target.dispatchEvent(new Event("pageshow"));
+      expect(attemptChunkReload(deps)).toBe(true);
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("allows recovery again when the browser stays on the page after beforeunload", () => {
+    const target = new EventTarget();
+    let now = 10_000;
+    const deps = { storage: createMemoryStorage(), reload: vi.fn(), now: () => now };
+    const cleanup = installChunkRecoveryListener(target, deps);
+    try {
+      target.dispatchEvent(new Event("beforeunload"));
+      expect(attemptChunkReload(deps)).toBe(false);
+      now += 2_000;
+      expect(attemptChunkReload(deps)).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("refuses automatic reload when sessionStorage is unavailable or throws", () => {
     const reload = vi.fn();
     expect(attemptChunkReload({ storage: null, reload })).toBe(false);
