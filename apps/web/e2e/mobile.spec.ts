@@ -313,9 +313,10 @@ test("dragging a workspace row moves its expanded contents without navigating", 
   const row = (name: string) => workspacesSection.getByRole("button", { name: `Toggle mind maps in ${name}` });
   const moveWorkOver = async (target: string) => {
     await expect(row("Work")).toHaveAttribute("data-sortable", "true");
-    const start = await centerOf(row("Work"));
+    await expect(workspacesSection.locator(".is-dragging")).toHaveCount(0);
+    await expect.poll(() => roots.evaluateAll(groups => groups.flatMap(group => group.getAnimations()).length)).toBe(0);
     const end = await centerOf(row(target));
-    await page.mouse.move(start.x, start.y);
+    await row("Work").hover();
     await page.mouse.down();
     await page.mouse.move(end.x, end.y, { steps: 12 });
     await expect(workspacesSection.locator(".is-dragging").getByRole("link", { name: map.title })).toBeVisible();
