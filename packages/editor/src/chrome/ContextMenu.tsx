@@ -28,7 +28,8 @@ import {
   serializeTopicsForClipboard,
   setInternalTopicClipboard,
 } from "../canvas/clipboard.js";
-import { useMindmapStore } from "../context.js";
+import { insertAndEditTopic } from "../canvas/insert-topic.js";
+import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 
 const CONTEXT_AI_ACTIONS: NodeAiActionKind[] = [
@@ -86,7 +87,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   const doc = useMindmapStore((s) => s.doc);
   const dispatch = useMindmapStore((s) => s.dispatch);
   const selectTopics = useMindmapStore((s) => s.selectTopics);
-  const setEditingTopicId = useMindmapStore((s) => s.setEditingTopicId);
+  const storeApi = useMindmapStoreApi();
   const setDrillRootId = useMindmapStore((s) => s.setDrillRootId);
   const { t } = useEditorI18n();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -207,9 +208,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             onClick={() =>
               run(() => {
                 const newId = generateId("t", deletedSet);
-                dispatch({ type: "topic/addChild", sheetId: sheet.id, parentId: menu.topicId, newId });
-                selectTopics([newId]);
-                requestAnimationFrame(() => setEditingTopicId(newId));
+                const inserted = insertAndEditTopic(storeApi.getState(), {
+                  type: "topic/addChild", sheetId: sheet.id, parentId: menu.topicId, newId,
+                });
+                if (inserted) returnFocusRef.current = null;
               })
             }
           />
@@ -221,15 +223,14 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               onClick={() =>
                 run(() => {
                   const newId = generateId("t", deletedSet);
-                  dispatch({
+                  const inserted = insertAndEditTopic(storeApi.getState(), {
                     type: "topic/addSibling",
                     sheetId: sheet.id,
                     targetId: menu.topicId,
                     position: "after",
                     newId,
                   });
-                  selectTopics([newId]);
-                  requestAnimationFrame(() => setEditingTopicId(newId));
+                  if (inserted) returnFocusRef.current = null;
                 })
               }
             />
