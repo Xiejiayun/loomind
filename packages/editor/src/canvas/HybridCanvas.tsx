@@ -116,7 +116,7 @@ export function acceptsCanvasInput(editor: HTMLElement | null): boolean {
     if (allEditors.length > 1) return false;
     return true;
   }
-  return Boolean(editor?.contains(focused) && !focused.matches("input, textarea, select") && !focused.isContentEditable);
+  return Boolean(editor?.contains(focused) && !focused.closest("input, textarea, select, [role='tablist']") && !focused.isContentEditable);
 }
 
 export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
@@ -1124,7 +1124,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const ks = keyStateRef.current;
       if (ks.editingTopicId || ks.pitchMode || !acceptsCanvasInput(editorRootRef.current)) return;
       if (!e.metaKey && !e.ctrlKey && e.target instanceof Element && e.target.closest("button, [role='button']") && !containerRef.current?.contains(e.target)) return;

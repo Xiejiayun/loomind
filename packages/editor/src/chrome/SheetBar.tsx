@@ -103,8 +103,10 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
                 setRenameText(s.title);
               }}
               onKeyDown={(e) => {
-                if (renamingId === s.id) return;
-                if (e.key === "Enter" || e.key === " ") {
+                if (e.target !== e.currentTarget || isImeComposingEvent(e) || renamingId === s.id) return;
+                if (e.key === "Backspace" || e.key === "Delete") {
+                  e.preventDefault();
+                } else if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   dispatch({ type: "sheet/switch", sheetId: s.id });
                 } else if (e.key === "F2" && !readOnly) {
@@ -146,10 +148,12 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
                       e.preventDefault();
                       e.stopPropagation();
                       commitRename(s.id, s.title);
+                      e.currentTarget.parentElement?.focus();
                     } else if (e.key === "Escape") {
                       e.preventDefault();
                       e.stopPropagation();
                       cancelRename();
+                      e.currentTarget.parentElement?.focus();
                     }
                   }}
                   className="w-20 rounded border border-[var(--lm-accent-border)] bg-transparent px-1 text-[11px] outline-none"
@@ -164,7 +168,15 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
                   title={t.sheetBar.removeSheetAria(s.title)}
                   onClick={(e) => {
                     e.stopPropagation();
+                    const tabList = e.currentTarget.closest('[role="tablist"]');
                     dispatch({ type: "sheet/remove", sheetId: s.id });
+                    if (e.detail === 0) {
+                      requestAnimationFrame(() => {
+                        if (document.activeElement === document.body) {
+                          tabList?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+                        }
+                      });
+                    }
                   }}
                   className="opacity-0 hover:text-red-400 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                 >
