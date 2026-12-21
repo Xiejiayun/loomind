@@ -91,9 +91,18 @@ test("existing source-linked maps keep photos, private reviews and revocable pub
 
   await withPeerBrowser(browserName, async (readers) => {
     const member = await cloud.openPage(await readers.newContext(desktop), "field-reviewer");
+    async function expectMemberPhotoAfter(open: () => Promise<unknown>) {
+      const [snapshot] = await Promise.all([
+        member.waitForResponse(response => response.url() === api && response.request().method() === "GET" &&
+          !response.request().headers()["if-none-match"]),
+        open(),
+      ]);
+      expect(snapshot.status()).toBe(200);
+      await snapshot.finished();
+      expect(await imageDigest(member, titles[0])).toBe(digest);
+    }
     await member.goto(invite);
-    await member.getByRole("button", { name: "Accept invite" }).click();
-    expect(await imageDigest(member, titles[0])).toBe(digest);
+    await expectMemberPhotoAfter(() => member.getByRole("button", { name: "Accept invite" }).click());
     await topic(member, titles[0]).click();
     await member.getByRole("button", { name: "Node comments" }).click();
     const comments = member.getByRole("dialog", { name: "Node comments" });
@@ -135,8 +144,7 @@ test("existing source-linked maps keep photos, private reviews and revocable pub
     await guest.bringToFront();
     await expect(guest.getByRole("heading", { name: "Cannot open shared map" })).toBeVisible({ timeout: 20_000 });
     await member.bringToFront();
-    await member.reload();
-    expect(await imageDigest(member, titles[0])).toBe(digest);
+    await expectMemberPhotoAfter(() => member.reload());
     await member.getByRole("button", { name: "Node comments" }).click();
     await expect(comments.getByText(privateText, { exact: true })).toBeVisible();
   });
