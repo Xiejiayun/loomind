@@ -971,10 +971,16 @@ const MindmapEditorInner: React.FC<
       }
     }
     if (state.viewMode !== "canvas") state.setViewMode("canvas");
-    state.selectTopics([topicId]);
+    const selected = storeApi.getState().selectedTopicIds;
+    if (selected.length !== 1 || selected[0] !== topicId) state.selectTopics([topicId]);
     setTopicTarget({ topicId, focus: Boolean(options.focus), follow: Boolean(options.follow) });
     return true;
   }, [readOnly, storeApi]);
+
+  const focusOutlineTopic = useCallback((topicId: string) => {
+    if (layoutRef.current.nodes.has(topicId)) return focusTopicOnCanvas(topicId);
+    revealTopic(topicId, { sheetId: activeSheet.id });
+  }, [activeSheet.id, focusTopicOnCanvas, revealTopic]);
 
   React.useLayoutEffect(() => {
     if (!topicTarget) return;
@@ -1252,7 +1258,7 @@ const MindmapEditorInner: React.FC<
                   variant="sidebar"
                   isDark={isDark}
                   readOnly={readOnly}
-                  onSelectTopic={focusTopicOnCanvas}
+                  onSelectTopic={focusOutlineTopic}
                   onClose={handleCloseLeftPanel}
                   onExpandFullscreen={() => {
                     setLeftPanel("none");

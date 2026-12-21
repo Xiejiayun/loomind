@@ -55,7 +55,7 @@ async function expectResult(page: Page) {
   return result;
 }
 
-test("command search exits a different drilled branch and focuses the folded result", async ({ page }) => {
+async function openDrilledSandbox(page: Page) {
   await useLocalFixtures(page);
   await page.addInitScript(doc => localStorage.setItem("loomind:sandbox-draft:v1", JSON.stringify(doc)), createDocument([researchSheet()]));
   await page.goto("/sandbox");
@@ -63,6 +63,36 @@ test("command search exits a different drilled branch and focuses the folded res
   await canvas.locator('[data-topic-id="other"]').click();
   await page.keyboard.press("F6");
   await expect(canvas.locator('[data-topic-id="root"]')).toHaveCount(0);
+}
+
+async function chooseFilteredRow(page: Page) {
+  const query = page.getByPlaceholder("Filter topics or notes…");
+  await query.fill("Hidden result");
+  const row = page.locator('[data-outline-topic-id="result"]');
+  await expect(row).toBeVisible();
+  await expect(page.getByRole("application").locator('[data-topic-id="result"]')).toHaveCount(0);
+  await row.click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(query).toHaveValue("Hidden result");
+  const result = await expectResult(page);
+  await expect(result).not.toBeFocused();
+}
+
+test("a filtered outline row reveals a folded result outside the drilled branch", async ({ page }) => {
+  await openDrilledSandbox(page);
+  await chooseFilteredRow(page);
+  await expect(page.getByRole("button", { name: "Back to full map" })).toHaveCount(0);
+});
+
+test("a filtered outline row reveals a viewer result without writing", async ({ page }) => {
+  const methods = await openViewer(page);
+  await page.getByRole("button", { name: "Outline", exact: true }).click();
+  await chooseFilteredRow(page);
+  expect(methods).toEqual(["GET"]);
+});
+
+test("command search exits a different drilled branch and focuses the folded result", async ({ page }) => {
+  await openDrilledSandbox(page);
   await page.keyboard.press("Control+k");
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("combobox").fill("Hidden result");
