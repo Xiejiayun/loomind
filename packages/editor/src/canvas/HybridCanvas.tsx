@@ -108,6 +108,8 @@ export interface HybridCanvasProps {
 
 export function acceptsCanvasInput(editor: HTMLElement | null): boolean {
   const focused = document.activeElement as HTMLElement | null;
+  const outlineRow = focused?.closest("[data-outline-topic-id]");
+  if (outlineRow && (focused !== outlineRow || outlineRow.getAttribute("aria-selected") !== "true")) return false;
   if (!focused || focused === document.body || focused === document.documentElement) {
     if (!editor) return false;
     // Allow body-level canvas shortcuts ONLY when there is a single mounted MindmapEditor
