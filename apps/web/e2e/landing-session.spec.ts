@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
+import { createDocument, createSheet, createTopic, MindmapDocumentSchema, richTextToPlainText } from "@mindmap/core/model";
 import { useLocalFixtures, useWorkspaceFixtures } from "./fixtures.js";
 
 const landingTitle = "Weave scattered thoughts into quiet clarity.";
@@ -236,23 +236,39 @@ test("transitional /app?importTry=1 imports a staged draft and chat once, clears
   expect(await countLocalDraftMaps(page)).toBe(1);
 });
 
-test("zero-cost /sandbox renders locally with zero API calls and hands off draft to /login?next=%2Fapp%3FimportTry%3D1", async ({ page }) => {
+test("/sandbox edits locally with only a session check and hands the edited draft to sign-in", async ({ page }) => {
   await useLocalFixtures(page);
   const apiRequests: string[] = [];
   page.on("request", (request) => {
-    if (/\/api\/(ai|mindmaps|workspaces)(?:[/?]|$)/.test(request.url())) {
-      apiRequests.push(request.url());
-    }
+    const { pathname } = new URL(request.url());
+    if (!pathname.startsWith("/api/")) return;
+    if (pathname === "/api/auth/session" && request.method() === "GET") return;
+    if (pathname === "/api/auth/challenge" && request.method() === "POST" && new URL(page.url()).pathname === "/login") return;
+    apiRequests.push(`${request.method()} ${pathname}`);
   });
 
   await page.goto("/sandbox");
   const canvas = page.getByRole("application");
   await expect(canvas).toBeVisible();
-  expect(apiRequests).toEqual([]);
+  await page.getByRole("toolbar", { name: "Canvas quick actions" }).getByTitle("Insert Subtopic (Tab)").tap();
+  const editor = canvas.locator(".ProseMirror[contenteditable=true]");
+  await expect(editor).toBeFocused();
+  const title = "Saved sandbox branch";
+  await editor.fill(title);
+  await editor.press("Enter");
+  await expect(canvas.getByText(title, { exact: true }).first()).toBeVisible();
 
   await page.getByRole("button", { name: "Sign in to save & unlock AI" }).click();
   await expect(page).toHaveURL("/login?next=%2Fapp%3FimportTry%3D1");
-  expect(await page.evaluate(() => Boolean(sessionStorage.getItem("loomind:try-import:v1")))).toBe(true);
+  await expect(page.getByRole("heading", { name: "Sign in to keep thinking." })).toBeVisible();
+  expect(apiRequests).toEqual([]);
+  const { staged, draft } = await page.evaluate(() => ({
+    staged: JSON.parse(sessionStorage.getItem("loomind:try-import:v1") ?? "null"),
+    draft: JSON.parse(localStorage.getItem("loomind:sandbox-draft:v1") ?? "null"),
+  }));
+  const document = MindmapDocumentSchema.parse(staged?.document);
+  expect(document).toEqual(MindmapDocumentSchema.parse(draft));
+  expect(document.sheets[0].rootTopic.children.map(child => richTextToPlainText(child.title))).toContain(title);
 });
 
 test("sandbox preserves edits when reloaded before the autosave delay", async ({ page }) => {
