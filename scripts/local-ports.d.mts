@@ -1,4 +1,4 @@
-export function resolveLocalPorts(env?: Record<string, string | undefined>): {
+export function resolveLocalPorts(env?: Record<string, string | undefined>, options?: { forPlaywright?: boolean }): {
   webPort: number;
   workerPort: number;
   inspectorPort: number;

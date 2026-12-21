@@ -168,6 +168,8 @@ pnpm dev
 
 With `100`, open `http://localhost:5273`. Vite proxies `/api` to `127.0.0.1:8887`, the Worker inspector uses `9329`, and Playwright uses `127.0.0.1:4297`. Defaults are `5173/8787/9229/4197`. `LOOMIND_DEV_PORT` overrides only the web port. The local launchers set `AUTH_ORIGIN` from the web port without rewriting `.dev.vars`, including `pnpm --filter @mindmap/web run dev:pro`. Run `preview` instead of `dev`, not alongside it. Offset zero keeps `apps/web/.wrangler/state`; other offsets use `apps/web/.wrangler/state-<offset>`. Changing the offset selects a different local database, not a migration of the old one.
 
+Playwright checks its preview port (`4197 + LOOMIND_PORT_OFFSET`) against the [Fetch port blocking list](https://fetch.spec.whatwg.org/#port-blocking) before starting a server. For example, offset `1803` selects port `6000`, which browsers block. Choose a different unused offset for the test run. The launcher never remaps the port or moves existing D1 data.
+
 Use separate browser profiles for simultaneous logins: cookies on the same host are not isolated by port. Stop services with Ctrl+C. If a port is occupied, stop its owner or choose another offset; do not reuse an unknown server. Build the web app in each checkout before `pnpm test:mobile --trace=retain-on-failure` or `pnpm exec playwright test -c playwright.pitch-charts.config.ts`. Each checkout has its own `apps/web/dist` and `.tmp/mobile-tests`; do not run two suites in the same tree at once.
 
 ### Scripts
