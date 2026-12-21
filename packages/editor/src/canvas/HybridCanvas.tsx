@@ -61,6 +61,8 @@ import {
   type TouchPinchSample,
 } from "./viewport-camera.js";
 
+const CANVAS_DOCK_INSET = 76;
+
 interface MarqueeState {
   startX: number;
   startY: number;
@@ -303,6 +305,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   const selectedRelationshipId = useMindmapStore((s) => s.selectedRelationshipId);
   const selectedBoundaryId = useMindmapStore((s) => s.selectedBoundaryId);
   const editingTopicId = useMindmapStore((s) => s.editingTopicId);
+  const zenMode = useMindmapStore((s) => s.zenMode);
   const drillRootId = useMindmapStore((s) => s.drillRootId);
   const pitchMode = useMindmapStore((s) => s.pitchMode);
   const dispatch = useMindmapStore((s) => s.dispatch);
@@ -362,7 +365,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   const computeFitCamera = useCallback(
     (vw: number, vh: number) => {
       // Reserve breathing room for the bottom floating CanvasDock so tall maps never clip beneath it.
-      const bottomDockInset = readOnly ? 24 : 76;
+      const bottomDockInset = readOnly ? 24 : CANVAS_DOCK_INSET;
       const usableH = Math.max(180, vh - bottomDockInset);
       const fitted = computeFitCameraForBounds(layout.bounds, vw, usableH, {
         pad: 88,
@@ -423,6 +426,22 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     setCamera(next);
     if (!cameraReady) setCameraReady(true);
   }, [containerRef, layoutKey, themeGeometry, cameraReady, computeFitCamera, setCamera, applyTransformDom]);
+
+  const editDockInset = zenMode || selectedTopicIds.length > 1 ? 0 : CANVAS_DOCK_INSET;
+  useLayoutEffect(() => {
+    if (!cameraReady || readOnly || !editingTopicId) return;
+    const node = sceneRef.current.layout.nodes.get(editingTopicId);
+    if (!node) return;
+    const pan = computePanToRevealNode(node, cameraRef.current, {
+      width: viewportSize.width,
+      height: viewportSize.height - editDockInset,
+    }, 8);
+    if (!pan) return;
+    const next = { ...cameraRef.current, ...pan };
+    userMovedCameraRef.current = true;
+    applyTransformDom(next);
+    setCamera(next);
+  }, [editingTopicId, cameraReady, readOnly, viewportSize, editDockInset, applyTransformDom, setCamera]);
 
   // Streaming Auto-Fit: smoothly track growing mindmaps during AI generation while user hasn't manually moved camera
   const prevStreamBoundsRef = useRef<LayoutBox | null>(null);
