@@ -4,8 +4,12 @@ import { MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core/model
 import { expect, type Page, type Response } from "@playwright/test";
 import { cloudBrowser, parseRequestJson, test as cloudTest, withPeerBrowser } from "./cloud-worker.js";
 
-const test = cloudTest.extend<{ team: { author: Page; reviewer: Page; mapApi: string; reopen(): Promise<Page> } }>({
-  team: async ({ browserName, context, cloud }, use) => {
+const test = cloudTest.extend<{
+  disconnectOnPreload: boolean;
+  team: { author: Page; reviewer: Page; mapApi: string; reopen(): Promise<Page> };
+}>({
+  disconnectOnPreload: false,
+  team: async ({ browserName, context, cloud, disconnectOnPreload }, use) => {
     const author = await cloud.openPage(context, "author");
     await author.goto(`${cloud.origin}/app`);
     await author.locator("#lm-home-prompt").fill("Planning\n- Research\n- Delivery");
@@ -24,6 +28,12 @@ const test = cloudTest.extend<{ team: { author: Page; reviewer: Page; mapApi: st
 
     await withPeerBrowser(browserName, async (otherBrowser) => {
       const reviewer = await cloud.openPage(await otherBrowser.newContext(cloudBrowser), "reviewer");
+      if (disconnectOnPreload) {
+        await reviewer.route(`${cloud.origin}/assets/TopicEditor-*.js`, async route => {
+          await reviewer.context().setOffline(true);
+          await route.abort("internetdisconnected");
+        }, { times: 1 });
+      }
       await reviewer.goto(invite);
       await reviewer.getByRole("button", { name: "Accept invite" }).click();
       await expect(topic(reviewer, "Delivery")).toBeVisible();
@@ -68,10 +78,9 @@ async function expectBranchConnectors(page: Page, attached: boolean) {
   }
 }
 
-async function rename(page: Page, from: string, to: string, { offline = false } = {}) {
+async function rename(page: Page, from: string, to: string) {
   await topic(page, from).dblclick();
-  const richEditor = page.locator(".ProseMirror[contenteditable=true]");
-  const field = offline ? richEditor.or(page.getByRole("textbox", { name: "Plain text only", exact: true })) : richEditor;
+  const field = page.locator(".ProseMirror[contenteditable=true]");
   await field.fill(to);
   await field.press("Enter");
 }
@@ -193,21 +202,41 @@ test("a late editor retries unacknowledged frames without another edit and syncs
   await expect(topic(late, "Follow-up")).toBeVisible({ timeout: 12_000 });
 });
 
-test("offline edits survive reconnect after the server's saved delta log is pruned", async ({ team: { author, reviewer, mapApi, reopen }, cloud }) => {
-  await reviewer.context().setOffline(true);
-  await rename(reviewer, "Delivery", "Offline decision", { offline: true });
-  await expect(topic(reviewer, "Offline decision")).toBeVisible();
-  await Promise.all([savedMap(author, mapApi, "Online evidence"), rename(author, "Research", "Online evidence")]);
-  expect(await cloud.pruneUpdates(mapApi.split("/").at(-1)!)).toBeGreaterThan(0);
-  const combined = savedMap(reviewer, mapApi, "Online evidence");
-  await reviewer.context().setOffline(false);
-  await expect(topic(reviewer, "Online evidence")).toBeVisible({ timeout: 12_000 });
-  await expect(topic(author, "Offline decision")).toBeVisible({ timeout: 12_000 });
-  await combined;
-  const fresh = await reopen();
-  await expect(topic(fresh, "Offline decision")).toBeVisible();
-  await expect(topic(fresh, "Online evidence")).toBeVisible();
-});
+for (const cached of [true, false]) {
+  test.describe(cached ? "cached rich editor" : "interrupted editor preload", () => {
+    test.use({ disconnectOnPreload: !cached });
+
+    test("offline edits survive reconnect after the server's saved delta log is pruned", async ({ team: { author, reviewer, mapApi, reopen }, cloud }) => {
+      const richEditor = reviewer.locator(".ProseMirror[contenteditable=true]");
+      const delivery = topic(reviewer, "Delivery");
+      if (cached) {
+        await delivery.dblclick();
+        await expect(richEditor).toBeFocused();
+        await richEditor.press("Escape");
+        await expect(richEditor).toHaveCount(0);
+        await reviewer.context().setOffline(true);
+      }
+      await expect.poll(() => reviewer.evaluate(() => navigator.onLine)).toBe(false);
+      await delivery.dblclick();
+      const field = cached ? richEditor : reviewer.getByRole("textbox", { name: "Plain text only", exact: true });
+      await expect(field).toBeFocused();
+      if (!cached) await expect(reviewer.getByRole("status").filter({ hasText: "Plain text only" })).toBeVisible();
+      await field.fill("Offline decision");
+      await field.press("Enter");
+      await expect(topic(reviewer, "Offline decision")).toBeVisible();
+      await Promise.all([savedMap(author, mapApi, "Online evidence"), rename(author, "Research", "Online evidence")]);
+      expect(await cloud.pruneUpdates(mapApi.split("/").at(-1)!)).toBeGreaterThan(0);
+      const combined = savedMap(reviewer, mapApi, "Online evidence");
+      await reviewer.context().setOffline(false);
+      await expect(topic(reviewer, "Online evidence")).toBeVisible({ timeout: 12_000 });
+      await expect(topic(author, "Offline decision")).toBeVisible({ timeout: 12_000 });
+      await combined;
+      const fresh = await reopen();
+      await expect(topic(fresh, "Offline decision")).toBeVisible();
+      await expect(topic(fresh, "Online evidence")).toBeVisible();
+    });
+  });
+}
 
 async function imageFixture(page: Page, large: boolean, seed = 0x7ced3761) {
   return page.evaluate(({ large, seed }) => {
