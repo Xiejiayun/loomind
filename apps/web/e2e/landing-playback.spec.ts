@@ -4,7 +4,7 @@ import { openBlankEditor, useLocalFixtures } from "./fixtures.js";
 async function openDemo(page: Page) {
   await useLocalFixtures(page);
   const time = new Date("2026-01-01T00:00:00Z");
-  await page.clock.install({ time });
+  await page.clock.install({ time: time.getTime() - 1_000 });
   await page.clock.pauseAt(time);
   await page.goto("/");
   await expect(page.locator(".lm-showcase")).toBeVisible();
