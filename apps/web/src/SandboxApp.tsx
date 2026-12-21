@@ -98,7 +98,9 @@ export function SandboxApp({
     };
     const saveOnPageHide = () => {
       const focused = document.activeElement;
-      if (focused instanceof HTMLElement && hostRef.current?.contains(focused) && focused.closest("[data-topic-id] [data-topic-title]")) {
+      if (focused instanceof HTMLElement && hostRef.current?.contains(focused) && focused.closest(
+        "[data-topic-id] [data-topic-title], [data-topic-id] input, [data-outline-virtualized] :is(input, textarea), [role='tab'] input",
+      )) {
         focused.blur();
       }
       saveDraft();
