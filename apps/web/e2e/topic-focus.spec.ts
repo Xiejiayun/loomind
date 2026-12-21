@@ -33,7 +33,7 @@ async function observeInitialCaret(page: Page) {
 test("composing Enter keeps editing and blur commits without stealing focus later", async ({ page }) => {
   const topic = await openTopic(page);
   const time = new Date("2026-01-01T00:00:00Z");
-  await page.clock.install({ time });
+  await page.clock.install({ time: time.getTime() - 1_000 });
   await page.clock.pauseAt(time);
   await page.keyboard.press("F");
   await page.clock.runFor(1);
