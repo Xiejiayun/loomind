@@ -443,7 +443,7 @@ const MindmapEditorInner: React.FC<
   const [findQuery, setFindQuery] = useState("");
   const [replaceText, setReplaceText] = useState("");
   const [findCaseSensitive, setFindCaseSensitive] = useState(false);
-  const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const [findTargetId, setFindTargetId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ topicId: string; x: number; y: number } | null>(
     null,
   );
@@ -665,8 +665,11 @@ const MindmapEditorInner: React.FC<
     [findOpen, findQuery, findCaseSensitive, activeSheet],
   );
   const searchMatchedIds = useMemo(() => new Set(searchMatches.map((m) => m.topicId)), [searchMatches]);
-  const activeSearchMatchId =
-    searchMatches.length > 0 ? searchMatches[Math.min(findActiveIndex, searchMatches.length - 1)].topicId : null;
+  const findActiveIndex = useMemo(
+    () => findTargetId === null ? 0 : Math.max(0, searchMatches.findIndex(match => match.topicId === findTargetId)),
+    [searchMatches, findTargetId],
+  );
+  const activeSearchMatchId = searchMatches[findActiveIndex]?.topicId ?? null;
 
   const [measurer] = useState(() => new DomTextMeasurer());
   const engineRef = useRef<LayoutEngine | null>(null);
@@ -1284,7 +1287,7 @@ const MindmapEditorInner: React.FC<
                 onReplacementChange={setReplaceText}
                 onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
                 onToggleShowReplace={() => setShowReplace((v) => !v)}
-                onActiveIndexChange={setFindActiveIndex}
+                onActiveTopicChange={setFindTargetId}
                 onFocusTopic={focusTopicOnCanvas}
                 onClose={() => setFindOpen(false)}
               />
