@@ -4,6 +4,7 @@ import { getIntlLocale, setLocale } from "@mindmap/core/i18n";
 import type { MindmapSummary } from "./drafts/shared.js";
 import { KnowledgePager, useKnowledgePages } from "./KnowledgePager.js";
 import { useI18n } from "./i18n.js";
+import { isImeComposingEvent } from "./input-guards.js";
 import { navigate } from "./navigation.js";
 import { PERSONAL, SHARED, type WorkspaceSummary } from "./workspace-groups.js";
 import { formatRelativeTime } from "./WorkspaceMapsView.js";
@@ -84,6 +85,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
     }
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isImeComposingEvent(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onCloseRef.current();
@@ -172,7 +174,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
       className="lm-cmdk-box"
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
-        if (e.key !== "Tab" || !boxRef.current) return;
+        if (e.key !== "Tab" || e.defaultPrevented || isImeComposingEvent(e.nativeEvent) || !boxRef.current) return;
         const focusable = Array.from(
           boxRef.current.querySelectorAll<HTMLElement>('input, button:not([disabled])'),
         );
@@ -204,7 +206,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t.cmdk.placeholder}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
+            if (e.defaultPrevented || isImeComposingEvent(e.nativeEvent)) return;
             const next = stepCommandIndex(clampedIndex < 0 ? 0 : clampedIndex, e.key, items.length);
             if (next !== null) {
               e.preventDefault();
