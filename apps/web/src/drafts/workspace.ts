@@ -129,6 +129,7 @@ export class DraftWorkspace {
   private hasBeenSyncedToCloud = false;
   private localGen = 0;
   private ackedGen = 0;
+  private pendingEditGen = 0;
   private confirmedBaseRevision = 0;
   private recoveredFrom?: RecoverySource;
   private otherDrafts: V2DraftRecord[] = [];
@@ -154,6 +155,7 @@ export class DraftWorkspace {
     private storage: WorkspaceStorage = DEFAULT_STORAGE,
     private workspaceId?: string | null,
     private access?: MapAccess,
+    private onPendingEditChange?: (pending: boolean) => void,
   ) {}
 
   private usesV2(): boolean {
@@ -429,6 +431,17 @@ export class DraftWorkspace {
     }
   }
 
+  private markPersisted(generation: number) {
+    if (!this.pendingEditGen || generation < this.pendingEditGen) return;
+    this.pendingEditGen = 0;
+    this.onPendingEditChange?.(false);
+  }
+
+  private acknowledge(generation: number) {
+    this.ackedGen = Math.max(this.ackedGen, generation);
+    this.markPersisted(this.ackedGen);
+  }
+
   edit(document: MindmapDocument) {
     if (this.closed) return;
     if (!this.draft) {
@@ -437,6 +450,9 @@ export class DraftWorkspace {
     }
     clearTimeout(this.remoteRefreshTimer);
     this.localGen += 1;
+    const wasPending = this.pendingEditGen !== 0;
+    this.pendingEditGen = this.localGen;
+    if (!wasPending) this.onPendingEditChange?.(true);
     this.draft = {
       ...this.draft,
       document,
@@ -543,6 +559,7 @@ export class DraftWorkspace {
       } else {
         await this.storage.saveLocal(reqOwner, snapshot, reqId ?? undefined);
       }
+      this.markPersisted(flushGen);
       if (!this.closed && this.owner === reqOwner && this.corruptRecords.length === 0) {
         this.localError(warning);
       }
@@ -579,7 +596,7 @@ export class DraftWorkspace {
     if (!this.draft || this.closed || this.owner !== reqOwner) return false;
 
     // Step A (always runs for this writerId): monotonically advance causal watermark & baseRevision
-    this.ackedGen = Math.max(this.ackedGen, sentGen);
+    this.acknowledge(sentGen);
     this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, newRevision);
     this.hasBeenSyncedToCloud = true;
     this.acceptedRemoteDigests.clear();
@@ -738,7 +755,7 @@ export class DraftWorkspace {
           if (remote.document && remoteDigest === localDigest) {
             // Same content as cloud -> reconcile cleanly
             const reconcileGen = this.localGen;
-            this.ackedGen = Math.max(this.ackedGen, reconcileGen);
+            this.acknowledge(reconcileGen);
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
             this.acceptedRemoteDigests.clear();
             if (this.usesV2() && this.cacheReadable) {
@@ -786,7 +803,7 @@ export class DraftWorkspace {
             keepPullingRequired = true;
           } else {
             const acceptGen = this.localGen;
-            this.ackedGen = Math.max(this.ackedGen, acceptGen);
+            this.acknowledge(acceptGen);
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
             this.draft = this.withScope({ document: remote.document, revision: remote.revision, dirty: false });
             if (useCloud || remoteDigest !== currentDigest) {

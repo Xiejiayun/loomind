@@ -303,6 +303,48 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
     await clearDb();
   });
 
+  it("keeps the exit guard for a newer edit through a late write and a failed retry", async () => {
+    const cloud = createV2CloudHarness();
+    const pending = vi.fn<(value: boolean) => void>();
+    const release = Promise.withResolvers<void>();
+    const save = vi.fn(putDraftCas)
+      .mockImplementationOnce(async (...args) => {
+        await release.promise;
+        return putDraftCas(...args);
+      })
+      .mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"));
+    const space = new DraftWorkspace("alice", crypto.randomUUID(), vi.fn(), vi.fn(), vi.fn(),
+      { ...cloud.storage, putDraftCas: save }, null, "owner", pending);
+    await space.start();
+    expect(pending).not.toHaveBeenCalled();
+    space.edit(documentWith("first"));
+    const first = space.flush();
+    space.edit(documentWith("newer"));
+    release.resolve();
+    await first;
+    await space.flush();
+    expect(pending.mock.calls).toEqual([[true]]);
+    await space.flush();
+    expect(pending.mock.calls).toEqual([[true], [false]]);
+    space.close();
+  });
+
+  it("releases the exit guard on cloud acknowledgement even when the local write failed", async () => {
+    const cloud = createV2CloudHarness();
+    const pending = vi.fn<(value: boolean) => void>();
+    const save = vi.fn(putDraftCas).mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"));
+    const space = new DraftWorkspace("alice", crypto.randomUUID(), vi.fn(), vi.fn(), vi.fn(),
+      { ...cloud.storage, putDraftCas: save }, null, "owner", pending);
+    await space.start();
+    space.edit(documentWith("cloud copy"));
+    await space.flush();
+    expect(pending.mock.calls).toEqual([[true]]);
+    await space.sync();
+    expect(cloud.writeCloud).toHaveBeenCalledOnce();
+    expect(pending.mock.calls).toEqual([[true], [false]]);
+    space.close();
+  });
+
   it.each([10, 100, 500])("reads only the selected map among %i unrelated cached maps, including encoded recovery receipts", async (count) => {
     const owner = "alice:词%", mapId = crypto.randomUUID(), writer = "writer:词%";
     const document = documentWith("pending");
