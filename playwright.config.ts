@@ -15,7 +15,7 @@ export default defineConfig({
     { name: "webkit-390", use: { browserName: "webkit", viewport: { width: 390, height: 844 } } },
   ],
   webServer: {
-    command: `node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port ${previewPort} --strictPort`,
+    command: `node node_modules/vite/bin/vite.js preview --config e2e/preview.config.ts --host 127.0.0.1 --port ${previewPort} --strictPort`,
     cwd: "./apps/web",
     url: baseURL,
     reuseExistingServer: false,
