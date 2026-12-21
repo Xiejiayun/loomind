@@ -74,9 +74,8 @@ for (const finish of ["Enter", "Escape"]) {
     await page.keyboard.press("F2");
     const field = page.locator(".ProseMirror[contenteditable=true]");
     await expect(field).toBeFocused();
-    const time = new Date("2026-01-01T00:00:00Z");
-    await page.clock.install({ time });
-    await page.clock.pauseAt(time);
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
     await field.fill("First edit");
     await field.press(finish);
     await expect(field).toHaveCount(0);
