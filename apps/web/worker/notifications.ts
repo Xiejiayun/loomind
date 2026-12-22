@@ -167,7 +167,7 @@ export async function handleNotifications(
         AND (mn.source_type = 'thread' OR r.id IS NOT NULL)
         AND lower(CASE WHEN mn.source_type = 'reply' THEN r.author ELSE t.author END) != ?2
         ${unreadOnly ? "AND COALESCE(rd.last_read_at, '') < CASE WHEN mn.source_type = 'reply' THEN r.created_at ELSE t.created_at END" : ""}
-      ORDER BY createdAt DESC
+      ORDER BY isRead ASC, createdAt DESC
       LIMIT ?3
     `).bind(subject, normalizedEmail, limit),
 
@@ -203,7 +203,7 @@ export async function handleNotifications(
           SELECT 1 FROM mindmap_review_mentions mn
           WHERE mn.mentioned_email = ?2 AND mn.source_type = 'thread' AND mn.source_id = t.id
         )
-      ORDER BY t.created_at DESC, t.id DESC
+      ORDER BY isRead ASC, t.created_at DESC, t.id DESC
       LIMIT ?3
     `).bind(subject, normalizedEmail, limit),
 
@@ -241,7 +241,7 @@ export async function handleNotifications(
           SELECT 1 FROM mindmap_review_mentions mn
           WHERE mn.mentioned_email = ?2 AND mn.source_type = 'reply' AND mn.source_id = r.id
         )
-      ORDER BY r.created_at DESC, r.id DESC
+      ORDER BY isRead ASC, r.created_at DESC, r.id DESC
       LIMIT ?3
     `).bind(subject, normalizedEmail, limit),
 
@@ -267,8 +267,8 @@ export async function handleNotifications(
       WHERE i.invitee_email = ? AND i.status = 'pending' AND i.expires_at > ?
         AND ((i.type = 'workspace' AND w.id IS NOT NULL) OR (i.type = 'mindmap' AND m.id IS NOT NULL))
       ORDER BY i.created_at DESC, i.id
-      LIMIT 50
-    `).bind(normalizedEmail, nowMs),
+      LIMIT ?
+    `).bind(normalizedEmail, nowMs, limit),
 
     // 5. Accurate total unread counts across all accessible maps (unaffected by page LIMIT).
     db.prepare(`

@@ -453,6 +453,71 @@ describe("Production Team Collaboration Worker APIs (D1 end-to-end)", () => {
     expect(await revision(other.mapId)).toBe(otherBefore);
   });
 
+  it.each(["mention", "thread", "reply"])("prioritizes an older unread %s before limiting the mixed inbox", async source => {
+    const reader = `inbox-order-${source}`;
+    const email = `${reader}@example.test`;
+    const cookie = await signCookie(reader);
+    const older = await createMap(reader, cookie, "Earlier");
+    const newer = await createMap(reader, cookie, "Later");
+    const author = "peer@example.test";
+    const body = source === "mention" ? `Review @${email}` : "Review";
+    for (const [map, createdAt] of [[older, "2026-01-01T00:00:00Z"], [newer, "2026-02-01T00:00:00Z"]] as const) {
+      const threadId = await env.DB.prepare(`
+        INSERT INTO mindmap_review_threads (mindmap_id, sheet_id, topic_id, topic_title, body, author, created_at)
+        VALUES (?, ?, ?, 'Root', ?, ?, ?) RETURNING id
+      `).bind(map.mapId, map.sheetId, map.rootId, body, source === "reply" ? email : author, createdAt).first<number>("id");
+      if (source === "mention") {
+        await env.DB.prepare(`
+          INSERT INTO mindmap_review_mentions (mentioned_email, source_type, source_id, mindmap_id, thread_id, created_at)
+          VALUES (?, 'thread', ?, ?, ?, ?)
+        `).bind(email, threadId, map.mapId, threadId, createdAt).run();
+      } else if (source === "reply") {
+        await env.DB.prepare("INSERT INTO mindmap_review_replies (thread_id, body, author, created_at) VALUES (?, 'Reply', ?, ?)")
+          .bind(threadId, author, createdAt).run();
+      }
+    }
+    const read = async (mapId: string) => {
+      expect((await api("notifications/read", "POST", cookie, { mapId })).status).toBe(200);
+    };
+    const list = async (query: string) => {
+      const response = await api(`notifications?${query}`, "GET", cookie);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    await read(newer.mapId);
+    const unseen = { mapId: older.mapId, kind: source === "mention" ? "mention" : "review", read: false };
+    const seen = { mapId: newer.mapId, read: true };
+    expect(await list("limit=1&unreadOnly=1")).toMatchObject({ unreadCount: 1, items: [unseen] });
+    expect(await list("limit=2")).toMatchObject({ unreadCount: 1, items: [unseen, seen] });
+    expect(await list("limit=1")).toMatchObject({ unreadCount: 1, items: [unseen] });
+    await read(older.mapId);
+    expect(await list("limit=1")).toMatchObject({ unreadCount: 0, items: [seen] });
+  });
+
+  it("keeps unread invitations ahead of read comments on inbox pages larger than 50", async () => {
+    const reader = "inbox-invite-window";
+    const cookie = await signCookie(reader);
+    const { mapId, sheetId, rootId } = await createMap(reader, cookie, "Read discussion");
+    await env.DB.prepare(`
+      INSERT INTO mindmap_review_threads (mindmap_id, sheet_id, topic_id, topic_title, body, author, created_at)
+      VALUES (?, ?, ?, 'Root', 'Seen', 'peer@example.test', '2026-01-01T00:00:00Z')
+    `).bind(mapId, sheetId, rootId).run();
+    expect((await api("notifications/read", "POST", cookie, { mapId })).status).toBe(200);
+    await env.DB.batch(Array.from({ length: 51 }, () =>
+      env.DB.prepare("INSERT INTO workspaces (id, owner, name) VALUES (?, 'invite-window-host', 'Team')").bind(crypto.randomUUID()),
+    ));
+    await env.DB.prepare(`
+      INSERT INTO direct_invites (id, type, resource_id, role, inviter_subject, inviter_email, invitee_email, expires_at)
+      SELECT id, 'workspace', id, 'viewer', owner, 'host@example.test', ?, ? FROM workspaces WHERE owner = 'invite-window-host'
+    `).bind(`${reader}@example.test`, Date.now() + 60_000).run();
+    const response = await api("notifications?limit=51", "GET", cookie);
+    expect(response.status).toBe(200);
+    const page = await response.json() as { items: Array<{ kind: string; read: boolean }> };
+    expect(page).toMatchObject({ unreadCount: 51, pendingInvites: 51 });
+    expect(page.items).toHaveLength(51);
+    expect(page.items.filter(item => item.kind === "invite" && !item.read)).toHaveLength(51);
+  });
+
   it("supports comment edit/delete lifecycle with atomic mention updates and /api/notifications inbox + mark read", async () => {
     const alice = "rev-alice";
     const bob = "rev-bob";
