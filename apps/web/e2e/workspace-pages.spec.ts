@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { NEXT_MAPS_HEADER, OWNER_HEADER } from "../src/drafts/shared.js";
 import { useLocalFixtures } from "./fixtures.js";
 
@@ -12,6 +12,82 @@ async function bootstrap(page: Page, maps: ReturnType<typeof summary>[], nextMap
   await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({
     json: { maps, workspaces: [], order: [], inboxInvites: [], nextMapsCursor },
   }));
+}
+
+async function expectNoticeFits(notice: Locator, action: Locator) {
+  const layout = await notice.evaluate((element) => {
+    const main = element.closest("main")!;
+    const menu = Array.from(main.querySelectorAll(".lm-floating-sidebar-btn"))
+      .find((button) => button.getClientRects().length)?.getBoundingClientRect();
+    if (!menu) throw new Error("Missing floating sidebar control");
+    const box = element.getBoundingClientRect();
+    return {
+      overlap: box.top < menu.bottom && box.bottom > menu.top ? Math.max(0, menu.right - box.left) : 0,
+      overflow: main.scrollWidth - main.clientWidth,
+      clipped: element.scrollWidth - element.clientWidth,
+    };
+  });
+  expect(layout).toEqual({ overlap: 0, overflow: 0, clipped: 0 });
+  await expect(action).toBeInViewport({ ratio: 1 });
+}
+
+for (const layout of ["mobile", "collapsed desktop"] as const) {
+  test.describe(`workspace notices on ${layout}`, () => {
+    test.beforeEach(async ({ page }) => {
+      if (layout === "collapsed desktop") await page.setViewportSize({ width: 768, height: 720 });
+      await useLocalFixtures(page, true);
+    });
+
+    async function showHome(page: Page) {
+      await page.goto("/app");
+      if (layout === "collapsed desktop") {
+        await page.locator(".lm-sidebar-collapse-btn").click();
+        await expect.poll(() => page.getByRole("main").evaluate((main) => main.getBoundingClientRect().left)).toBe(0);
+      }
+      return page.getByRole("main");
+    }
+
+    for (const long of [false, true]) {
+      test(`keeps a ${long ? "long unbroken" : "short"} error readable and dismissible`, async ({ page }) => {
+        const error = long ? `Offline-${"X".repeat(135)}` : "Unavailable workspace fixture";
+        await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({ status: 503, json: { error } }));
+        const main = await showHome(page);
+        const alert = main.getByRole("alert");
+        const close = alert.getByRole("button", { name: "Close", exact: true });
+        await expect(alert).toContainText(error);
+        await expectNoticeFits(alert, close);
+        if (long) {
+          const scrolled = await main.evaluate((area) => {
+            area.scrollTop = 24;
+            return area.scrollTop;
+          });
+          expect(scrolled).toBeGreaterThan(0);
+          await expectNoticeFits(alert, close);
+        }
+        await close.click();
+        await expect(alert).toHaveCount(0);
+      });
+    }
+
+    test("keeps a localized invitation and its destination accessible", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("loomind-locale", "fr"));
+      const invite = {
+        id: crypto.randomUUID(), type: "mindmap", resourceId: crypto.randomUUID(), name: "Roadmap",
+        role: "viewer", inviterEmail: "owner@example.test", createdAt: date, expiresAt: "2030-01-01T00:00:00Z",
+      };
+      await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({
+        json: { maps: [], workspaces: [], order: [], inboxInvites: [invite] },
+      }));
+      const main = await showHome(page);
+      const banner = main.getByRole("status").filter({ hasText: "Vous avez 1 invitation en attente" });
+      const link = banner.getByRole("link", { name: "Voir les invitations" });
+      await expect(banner).toBeVisible();
+      await expectNoticeFits(banner, link);
+      await link.click();
+      await expect(page).toHaveURL(/\/app\/shared$/);
+      await expect(main.getByText(invite.name, { exact: true })).toBeVisible();
+    });
+  });
 }
 
 test("keeps an empty shared page discoverable, retries and deduplicates pages, then refreshes", async ({ page }) => {
