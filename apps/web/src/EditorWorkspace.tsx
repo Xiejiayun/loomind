@@ -1,5 +1,5 @@
 import "./editor-styles.css";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { Activity, Copy, Download, History, Link2, MoreHorizontal, PanelLeft, Save, Share2, ShieldAlert, Trash2, X } from "lucide-react";
 import {
   LocalImmerSyncAdapter,
@@ -19,7 +19,6 @@ import { ActivityFeedDialog } from "./ActivityFeedDialog.js";
 import { useWebAiRuntime } from "./ai.js";
 import { AccountControl } from "./auth/AccountControl.js";
 import type { Session } from "./auth/shared.js";
-import type { InboxInvite } from "./api.js";
 import {
   type CollabAccessChangeEvent,
   type CollabPeer,
@@ -29,7 +28,6 @@ import {
 } from "./drafts/collab.js";
 import { knowledgeKey, KnowledgePager, useKnowledgePages } from "./KnowledgePager.js";
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
-import { NotificationInbox } from "./NotificationInbox.js";
 import { PresenceBar } from "./PresenceBar.js";
 import { NodeReview } from "./NodeReview.js";
 import { createMapAiChatPersistence } from "./drafts/ai-chat.js";
@@ -85,9 +83,7 @@ interface EditorWorkspaceProps {
   onDuplicate?: () => Promise<void>;
   onDelete?: () => void;
   onAccessChanged?: (mapId: string, nextAccess: MapAccess | null) => void;
-  pendingInvites?: InboxInvite[];
-  onAcceptInvite?: (invite: InboxInvite) => Promise<void>;
-  onDeclineInvite?: (invite: InboxInvite) => Promise<void>;
+  notifications: ReactNode;
   cleanupRef?: MutableRefObject<(() => void) | null>;
   listError: string;
   pilotJournal: DecisionPilotJournal;
@@ -110,9 +106,7 @@ export function EditorWorkspace(props: EditorWorkspaceProps) {
         onConsumeReviewThread={props.onConsumeReviewThread}
         onToggleSidebar={props.onToggleSidebar}
         onDuplicate={props.onDuplicate}
-        pendingInvites={props.pendingInvites}
-        onAcceptInvite={props.onAcceptInvite}
-        onDeclineInvite={props.onDeclineInvite}
+        notifications={props.notifications}
         listError={props.listError}
         pilotJournal={props.pilotJournal}
         pilotError={props.pilotError}
@@ -145,9 +139,7 @@ function EditableEditor({
   onDuplicate,
   onDelete,
   onAccessChanged,
-  pendingInvites,
-  onAcceptInvite,
-  onDeclineInvite,
+  notifications,
   cleanupRef,
   listError,
   pilotJournal,
@@ -920,14 +912,7 @@ function EditableEditor({
                 }
               />
             )}
-            {session.user && (
-              <NotificationInbox
-                variant="editor"
-                pendingInvites={pendingInvites}
-                onAcceptInvite={onAcceptInvite}
-                onDeclineInvite={onDeclineInvite}
-              />
-            )}
+            {session.user && notifications}
             <button
               type="button"
               className="lm-editor-nav-btn"
@@ -1089,9 +1074,7 @@ function ViewerEditor({
   onConsumeReviewThread,
   onToggleSidebar,
   onDuplicate,
-  pendingInvites,
-  onAcceptInvite,
-  onDeclineInvite,
+  notifications,
   listError,
   pilotJournal,
   pilotError,
@@ -1107,9 +1090,7 @@ function ViewerEditor({
   onConsumeReviewThread?: () => void;
   onToggleSidebar: () => void;
   onDuplicate?: () => Promise<void>;
-  pendingInvites?: InboxInvite[];
-  onAcceptInvite?: (invite: InboxInvite) => Promise<void>;
-  onDeclineInvite?: (invite: InboxInvite) => Promise<void>;
+  notifications: ReactNode;
   listError: string;
   pilotJournal: DecisionPilotJournal;
   pilotError: string;
@@ -1163,14 +1144,7 @@ function ViewerEditor({
             initialThreadId={initialReviewThreadId}
             onConsumeInitialThread={onConsumeReviewThread}
           />
-          {session.user && (
-            <NotificationInbox
-              variant="editor"
-              pendingInvites={pendingInvites}
-              onAcceptInvite={onAcceptInvite}
-              onDeclineInvite={onDeclineInvite}
-            />
-          )}
+          {session.user && notifications}
           <PilotJournalControl journal={pilotJournal} error={pilotError} />
           <button
             type="button"

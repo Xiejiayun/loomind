@@ -35,7 +35,6 @@ import {
   deleteWorkspace,
   getMindmapSummary,
   leaveWorkspace,
-  listInboxInvites,
   listWorkspaces,
   moveMindmap,
   renameWorkspace,
@@ -53,7 +52,7 @@ import { ConfirmDialog } from "./ConfirmDialog.js";
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { isImeComposingEvent } from "./input-guards.js";
-import { NotificationInbox } from "./NotificationInbox.js";
+import { NotificationInbox, useWorkspaceInbox } from "./NotificationInbox.js";
 import { WorkspaceAccountMenu, type AccountDialog } from "./WorkspaceAccountMenu.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
@@ -173,7 +172,8 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [lookupFailure, setLookupFailure] = useState<{ id: string; missing: boolean } | null>(null);
   const [lookupAttempt, setLookupAttempt] = useState(0);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
-  const [inboxInvites, setInboxInvites] = useState<InboxInvite[]>([]);
+  const feed = useWorkspaceInbox();
+  const { pendingInvites: inboxInvites, beginInviteRead } = feed;
   const [loading, setLoading] = useState(true);
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [cloudPage, setCloudPage] = useState<{ nextCursor?: string } | null>(null);
@@ -296,6 +296,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
       return null;
     });
 
+    const receiveInvites = beginInviteRead();
     const cloudPromise = bootstrapWorkspace(owner).catch((reason) => {
       failures.push(errorText(reason, messages.readCloudError));
       return null;
@@ -314,6 +315,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
     // Stage 2: hydrate cloud bootstrap (maps, workspaces, order, inbox invites) in 1 request.
     void Promise.all([localPromise, cloudPromise]).then(async ([local, bootstrap]) => {
       if (!active || !local) return;
+      receiveInvites(bootstrap?.inboxInvites);
       if (bootstrap) {
         setCloudPage({ nextCursor: bootstrap.nextMapsCursor });
         setMaps((current) => {
@@ -322,7 +324,6 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
           return mergeMapPage(Array.from(hydrated.values()), local, bootstrap.maps, false);
         });
         setWorkspaces(bootstrap.workspaces);
-        setInboxInvites(bootstrap.inboxInvites);
         setWorkspaceOrder(bootstrap.order);
         setActiveWorkspaceId((current) =>
           bootstrap.workspaces.some((space) => space.id === current && space.role !== "viewer") ? current : null,
@@ -356,25 +357,11 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
     });
 
     return () => { active = false; };
-  }, [owner]);
+  }, [owner, beginInviteRead]);
 
   useEffect(() => {
     try { localStorage.setItem(`loomind:space:${owner}`, activeWorkspaceId ?? ""); } catch { /* Optional preference. */ }
   }, [owner, activeWorkspaceId]);
-
-  // Refresh pending direct invitations when the user returns to the tab (throttled to avoid focus storms)
-  useEffect(() => {
-    let active = true;
-    let lastRefreshAt = Date.now();
-    const refreshInbox = () => {
-      const now = Date.now();
-      if (now - lastRefreshAt < 15_000) return;
-      lastRefreshAt = now;
-      void listInboxInvites().then((items) => { if (active) setInboxInvites(items); }).catch(() => {});
-    };
-    window.addEventListener("focus", refreshInbox);
-    return () => { active = false; window.removeEventListener("focus", refreshInbox); };
-  }, [owner]);
 
   // Global shortcuts: [ toggles sidebar, Cmd/Ctrl+K opens Workspace CommandK when outside editor
   useEffect(() => {
@@ -700,7 +687,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
 
   async function acceptDirectInvite(invite: InboxInvite) {
     const result = await acceptInboxInvite(invite.id);
-    setInboxInvites((current) => current.filter((item) => item.id !== invite.id));
+    feed.confirmDecision(invite.id);
     const [, spaces] = await Promise.all([loadMapsPage(), listWorkspaces().catch(() => null)]);
     if (spaces) setWorkspaces(spaces);
     navigate(result.type === "mindmap" ? `/app/mindmaps/${result.id}` : spacePath(result.id));
@@ -708,7 +695,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
 
   async function declineDirectInvite(invite: InboxInvite) {
     await declineInboxInvite(invite.id);
-    setInboxInvites((current) => current.filter((item) => item.id !== invite.id));
+    feed.confirmDecision(invite.id);
   }
 
   async function deleteMap(map: MindmapSummary) {
@@ -780,6 +767,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   );
   if (loading) return <div className="lm-loading">{t.common.openingWorkspace}</div>;
 
+  const notificationProps = { feed, onAcceptInvite: acceptDirectInvite, onDeclineInvite: declineDirectInvite };
   return <div className={`lm-app-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
     <aside id="lm-workspace-sidebar" className={`lm-sidebar ${mobileOpen ? "is-open" : ""}`} aria-label={t.workspace.sidebarAria}
       onKeyDown={(event) => {
@@ -798,13 +786,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
         <AppLink href="/app" className={`lm-nav-item ${route.pathname === "/app" ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
           <SquarePen size={14}/><span>{t.workspace.navHome}</span><kbd>N</kbd>
         </AppLink>
-        <NotificationInbox
-          variant="sidebar"
-          pendingInvites={inboxInvites}
-          onAcceptInvite={acceptDirectInvite}
-          onDeclineInvite={declineDirectInvite}
-          onAfterNavigate={() => setMobileOpen(false)}
-        />
+        <NotificationInbox {...notificationProps} onAfterNavigate={() => setMobileOpen(false)}/>
       </nav>
 
       <div className="lm-sidebar-scroll">
@@ -877,9 +859,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
               onDuplicate={!activeMap.localOnly ? () => duplicateMap(activeMap, activeMap.workspaceId) : undefined}
               onDelete={activeMap.access === "owner" ? () => requestDeleteMap(activeMap) : undefined}
               onAccessChanged={handleMapAccessChanged}
-              pendingInvites={inboxInvites}
-              onAcceptInvite={acceptDirectInvite}
-              onDeclineInvite={declineDirectInvite}
+              notifications={<NotificationInbox {...notificationProps} variant="editor"/>}
               cleanupRef={editorCleanupRef}
               listError={listError}
               pilotJournal={pilotJournal}
@@ -910,10 +890,10 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
             <button type="button" className="lm-floating-sidebar-btn lm-desktop-expand" title={t.workspace.toggleSidebarTitle} aria-label={t.workspace.toggleSidebarAria} onClick={() => setSidebarCollapsed(false)}><PanelLeft size={15}/></button>
           )}
 
-          {(listError || actionError) && (
+          {(listError || actionError || feed.inviteError) && (
             <div className="lm-app-alert" role="alert">
-              {actionError || listError}
-              <button type="button" onClick={() => { setActionError(""); setListError(""); }}>{t.common.close}</button>
+              {actionError || listError || feed.inviteError}
+              <button type="button" onClick={() => { setActionError(""); setListError(""); feed.dismissInviteError(); }}>{t.common.close}</button>
             </div>
           )}
 
