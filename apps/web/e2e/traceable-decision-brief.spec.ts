@@ -120,7 +120,12 @@ async function prepareSources(page: Page, origin: string, optIntoPilot = false) 
   await expect(page.getByText("3 / 24 passages total", { exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Decision sources" })).toHaveValue("sources_only");
   await page.locator("#lm-home-prompt").fill(question);
-  await page.getByRole("button", { name: "Create decision draft", exact: true }).click();
+  const [initialStream] = await Promise.all([
+    page.waitForResponse((response) => response.url() === `${origin}/api/ai/stream` && response.request().method() === "POST"),
+    page.getByRole("button", { name: "Create decision draft", exact: true }).click(),
+  ]);
+  expect(initialStream.status()).toBe(200);
+  await initialStream.finished();
 }
 
 async function openChat(page: Page) {
