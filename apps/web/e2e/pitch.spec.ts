@@ -73,9 +73,6 @@ test("supports keyboard slide ordering and prevents all-hidden presentation or e
   await page.keyboard.press("Space");
   await expect(handles.nth(1)).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("ArrowDown");
-  // The keyboard move updates the transform before DnD commits its collision
-  // target. Wait for the same target announcement a screen-reader user gets
-  // before dropping; an immediate Space can still drop over the original slot.
   await expect(page.getByRole("complementary", { name: "Slide thumbnails", exact: true }).getByRole("status"))
     .toHaveText("Draggable item slide:1 was moved over droppable area slide:2.");
   await page.keyboard.press("Space");
@@ -92,4 +89,63 @@ test("supports keyboard slide ordering and prevents all-hidden presentation or e
     await expect(control).toBeDisabled();
   }
   await expect(page.getByRole("button", { name: "Export .pptx", exact: true })).toBeDisabled();
+});
+
+async function grabSlideBeforeTimersRun(page: Page) {
+  await openPitch(page);
+  await page.getByRole("button", { name: "Toggle slide rail", exact: true }).click();
+  const rail = page.getByRole("complementary", { name: "Slide thumbnails", exact: true });
+  const handle = rail.getByRole("button", { name: "Drag slide to reorder", exact: true }).nth(1);
+  await handle.focus();
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await page.keyboard.press("Space");
+  await expect(handle).toHaveAttribute("aria-pressed", "true");
+  return { rail, handle };
+}
+
+test("the slide rail accepts an immediate move and drop before the next timer", async ({ page }) => {
+  const { rail } = await grabSlideBeforeTimersRun(page);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.clock.resume();
+  await expect(rail.getByRole("status")).toHaveText("Draggable item slide:1 was dropped over droppable area slide:2");
+  const slides = rail.getByRole("button", { name: /^Go to slide \d+:/ });
+  await expect(slides.nth(1)).toHaveAccessibleName("Go to slide 2: Gamma delivery");
+  await expect(slides.nth(2)).toHaveAccessibleName("Go to slide 3: Beta decision");
+  await expect(page.locator(".mindmap-pitch-slide")).toContainText("Beta decision");
+});
+
+test("an immediate Escape cancels the slide drag without closing Pitch", async ({ page }) => {
+  const { rail, handle } = await grabSlideBeforeTimersRun(page);
+  await page.keyboard.press("Escape");
+  await page.clock.resume();
+  await expect(rail).toBeVisible();
+  await expect(handle).toBeFocused();
+  await expect(handle).not.toHaveAttribute("aria-pressed", "true");
+  await expect(rail.getByRole("button", { name: "Go to slide 2: Beta decision" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Pitch Mode", exact: true })).toBeHidden();
+});
+
+test("a cancelled keyboard move does not override the next pointer drop", async ({ page }) => {
+  await openPitch(page);
+  await page.getByRole("button", { name: "Toggle slide rail", exact: true }).click();
+  const rail = page.getByRole("complementary", { name: "Slide thumbnails", exact: true });
+  const handles = rail.getByRole("button", { name: "Drag slide to reorder", exact: true });
+  await handles.nth(1).focus();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("ArrowDown");
+  await expect(rail.getByRole("status")).toHaveText("Draggable item slide:1 was moved over droppable area slide:2.");
+  await page.keyboard.press("Escape");
+  await expect(handles.nth(1)).not.toHaveAttribute("aria-pressed", "true");
+  await expect(handles.first()).toBeInViewport();
+  await handles.nth(1).hover();
+  const destination = await handles.first().boundingBox();
+  if (!destination) throw new Error("First slide drag handle is not visible");
+  await page.mouse.down();
+  await page.mouse.move(destination.x + destination.width / 2, destination.y + destination.height / 2, { steps: 10 });
+  await expect(rail.getByRole("status")).toHaveText("Draggable item slide:1 was moved over droppable area slide:0.");
+  await page.mouse.up();
+  await expect(rail.getByRole("button", { name: "Go to slide 1: Beta decision" })).toBeVisible();
 });

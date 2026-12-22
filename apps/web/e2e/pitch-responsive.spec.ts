@@ -316,6 +316,34 @@ test("all 30 thumbnails remain labeled and reorderable while offscreen renderers
   await expect(renderer(page)).toHaveAttribute("data-pitch-slide-id", slideId(28));
 });
 
+test("keyboard reordering follows the target through scrolling and cancels cleanly on blur", async ({ page }) => {
+  const pitch = await openResponsivePitch(page);
+  const rail = page.getByRole("complementary", { name: "Slide thumbnails", exact: true });
+  if (!await rail.isVisible()) await pitch.getByRole("button", { name: "Toggle slide rail", exact: true }).click();
+  const handles = rail.getByRole("button", { name: "Drag slide to reorder", exact: true });
+  const navigation = rail.getByRole("button", { name: /^Go to slide \d+:/ });
+  await handles.first().focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowUp");
+  for (let step = 0; step < 8; step += 1) await page.keyboard.press("ArrowDown");
+  await expect(rail.getByRole("status")).toHaveText("Draggable item slide:0 was moved over droppable area slide:8.");
+  await expect(handles.first()).toBeInViewport();
+  await handles.nth(6).focus();
+  await expect(handles.first()).not.toHaveAttribute("aria-pressed", "true");
+  await expect(navigation.first()).toHaveAccessibleName(slideLabel(0));
+  await expect(handles.nth(6)).toBeFocused();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Tab");
+  await expect(navigation.nth(5)).toHaveAccessibleName(slideLabel(5, 6));
+  await expect(navigation.nth(6)).toHaveAccessibleName(slideLabel(6, 5));
+  await expect(handles.nth(5)).toBeFocused();
+  await expect(handles.nth(5)).toBeInViewport();
+  await expect(renderer(page)).toHaveAttribute("data-pitch-slide-id", slideId(6));
+});
+
 async function stagePosition(page: Page) {
   return stage(page).evaluate((element) => {
     const box = element.getBoundingClientRect();
