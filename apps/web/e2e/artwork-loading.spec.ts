@@ -150,7 +150,8 @@ test("offline artwork preview can be canceled or retried without committing an u
   await page.getByRole("button", { name: "More actions", exact: true }).click();
   await page.getByRole("button", { name: "Theme studio", exact: true }).click();
   const studio = page.getByRole("dialog", { name: "Theme studio" });
-  await expect(studio.locator(".lm-studio-viewport img")).toBeVisible();
+  const preview = studio.locator(".lm-studio-viewport img");
+  await expect(preview).toBeVisible();
   const journal = studio.getByRole("button", { name: /Soft Illustration/ });
   const apply = studio.getByRole("button", { name: "Apply theme" });
   await context.setOffline(true);
@@ -161,7 +162,9 @@ test("offline artwork preview can be canceled or retried without committing an u
     await expect(apply).toBeDisabled();
     await studio.getByRole("tab", { name: "Artwork" }).click();
     await expect(studio.getByRole("tabpanel", { name: "Artwork" }).getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(studio.locator(".lm-studio-viewport img")).toBeVisible();
+    await expect(preview).toBeVisible();
+    await expect.poll(() => preview.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
+    await expect(studio.getByRole("alert")).toHaveCount(1);
     await expect(apply).toBeDisabled();
     await studio.getByRole("button", { name: "Cancel" }).click();
     await expect(page.getByRole("application")).toBeVisible();
@@ -174,7 +177,7 @@ test("offline artwork preview can be canceled or retried without committing an u
     await context.setOffline(false);
   }
   await studio.getByRole("button", { name: "Retry" }).click();
-  await expect(studio.locator(".lm-studio-viewport img")).toBeVisible();
+  await expect(preview).toBeVisible();
   await apply.click();
   await expect(page.locator('[data-theme-illustration="sketchbook"]')).toBeVisible();
 });
