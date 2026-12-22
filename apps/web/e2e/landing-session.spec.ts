@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic, MindmapDocumentSchema, richTextToPlainText } from "@mindmap/core/model";
+import { useEditableMapFixture } from "./editable-map-fixture.js";
 import { useLocalFixtures, useWorkspaceFixtures } from "./fixtures.js";
 
 const landingTitle = "Weave scattered thoughts into quiet clarity.";
@@ -31,6 +32,11 @@ async function countLocalDraftMaps(page: Page) {
 }
 
 async function holdSession(page: Page) {
+  const workspaceRequests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (/^\/api\/(mindmaps|workspaces?)(?:\/|$)/.test(pathname)) workspaceRequests.push(pathname);
+  });
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   let observed!: () => void;
@@ -40,7 +46,7 @@ async function holdSession(page: Page) {
     await gate;
     await route.fallback();
   });
-  return { requested, release };
+  return { requested, release, workspaceRequests };
 }
 
 test("the public homepage stays interactive while the session request is pending", async ({ page }) => {
@@ -103,17 +109,26 @@ test("a failed session check keeps the homepage visible and can be retried", asy
 
 for (const path of ["/", "/login"]) {
   test(`a resolved signed-in session redirects ${path} to the workspace`, async ({ page }) => {
-    await useLocalFixtures(page, true);
+    const map = await useEditableMapFixture(page, "Saved before sign-in");
     const session = await holdSession(page);
     await page.goto(path);
     await session.requested;
     if (path === "/") await expect(page.getByRole("heading", { name: landingTitle })).toBeVisible();
     else await expect(page.getByText("Loading Loomind…", { exact: true })).toBeVisible();
     await expect(page.locator("#lm-home-prompt")).toHaveCount(0);
+    expect(session.workspaceRequests).toEqual([]);
 
     session.release();
     await expect(page).toHaveURL("/app");
     await expect(page.locator("#lm-home-prompt")).toBeVisible();
+    const card = page.getByRole("region", { name: "Recent mind maps" }).getByRole("listitem").filter({ hasText: map.title });
+    const link = card.getByRole("link", { name: map.title, exact: true });
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute("href", `/app/mindmaps/${map.id}`);
+    const thumbnail = card.locator("img.lm-thumb-image");
+    await expect(thumbnail).toBeVisible();
+    await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
+    await expect(page.getByRole("alert")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: landingTitle })).toHaveCount(0);
   });
 }
@@ -122,10 +137,6 @@ for (const path of ["/app", "/app/mindmaps/b20d682c-988a-48e2-8278-01796ed4faab?
   test(`the protected route ${path} waits for the session and preserves its sign-in destination`, async ({ page }) => {
     await useLocalFixtures(page);
     const session = await holdSession(page);
-    const workspaceRequests: string[] = [];
-    page.on("request", (request) => {
-      if (/\/api\/(mindmaps|workspaces)(?:[/?]|$)/.test(request.url())) workspaceRequests.push(request.url());
-    });
     await page.goto(path);
     await session.requested;
     await expect(page.getByText("Loading Loomind…", { exact: true })).toBeVisible();
@@ -137,7 +148,7 @@ for (const path of ["/app", "/app/mindmaps/b20d682c-988a-48e2-8278-01796ed4faab?
     session.release();
     await expect(page).toHaveURL(`/login?next=${encodeURIComponent(path)}`);
     await expect(page.getByRole("heading", { name: "Sign in to keep thinking." })).toBeVisible();
-    expect(workspaceRequests).toEqual([]);
+    expect(session.workspaceRequests).toEqual([]);
   });
 }
 
