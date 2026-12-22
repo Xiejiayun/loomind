@@ -76,7 +76,18 @@ test("a cold editor waits for its document and can retry without exposing an edi
   const pending = Promise.withResolvers<void>();
   const url = `**/api/mindmaps/${id}`;
   const writes: string[] = [];
+  let announcedSheetId: string | undefined;
   let offline = true;
+  await page.route((target) => target.pathname === `/api/mindmaps/${id}/collab`, async (route) => {
+    const request = route.request();
+    if (request.method() === "GET") {
+      return route.fulfill({ json: { revision: summary.revision, latestSeq: checkpoint.cursor, updates: [], peers: [] } });
+    }
+    const frame = request.method() === "POST" ? request.postDataJSON() : null;
+    if (!frame || frame.updateB64) writes.push(`${request.method()} /collab`);
+    await route.fulfill({ json: { seq: 0, peers: [] } });
+    if (frame?.viewport) announcedSheetId = frame.viewport.sheetId;
+  });
   await page.route(url, async (route) => {
     if (route.request().method() !== "GET") writes.push(route.request().method());
     if (offline) {
@@ -101,6 +112,7 @@ test("a cold editor waits for its document and can retry without exposing an edi
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.getByRole("application").getByText(title, { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Format", exact: true })).toBeVisible();
+  await expect.poll(() => announcedSheetId).toBe(document.activeSheetId);
   expect(writes).toEqual([]);
 });
 
