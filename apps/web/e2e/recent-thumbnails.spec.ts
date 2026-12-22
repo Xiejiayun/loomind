@@ -329,17 +329,18 @@ test("Recent reuses rendered revisions and releases URLs, while shared caches st
   await expect(card.locator("img")).toHaveCount(0);
 });
 
-test("View all renders the Recent card grid format while keeping card navigation and map actions", async ({ page }) => {
+test("View all renders the Recent card grid format while keeping card navigation and map actions", async ({ cloud, context }) => {
+  const owner = "library-card-owner";
+  const page = await cloud.openPage(context, owner);
   await page.setViewportSize({ width: 1280, height: 800 });
   const id = randomUUID();
-  const doc = createDocument([createSheet("sheet", "Roadmap", createTopic("root", "Q4 Roadmap", {
+  const doc = createDocument([createSheet("sheet", "Q4 Roadmap", createTopic("root", "Q4 Roadmap", {
     children: [createTopic("branch", "Card grid")],
   }))]);
-  await useWorkspaceFixtures(page, {
-    maps: [{ id, title: "Q4 Roadmap", workspaceId: null, access: "owner", updatedAt: "2026-01-01T00:00:00Z" }],
-  });
-  await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document: doc } }));
-  await page.goto("/app/personal");
+  const api = `${cloud.origin}/api/mindmaps/${id}`;
+  const headers = { "X-Loomind-Owner": owner, Origin: cloud.origin, "If-Match": '"0"' };
+  expect((await page.request.put(api, { data: doc, headers })).status()).toBe(200);
+  await page.goto(`${cloud.origin}/app/personal`);
 
   const library = page.getByRole("region", { name: "Mind map library" });
   await expect(library.locator(".lm-space-row.is-selected")).toContainText("Personal");
@@ -362,7 +363,11 @@ test("View all renders the Recent card grid format while keeping card navigation
   const thumb = await card.locator(".lm-recent-thumb").boundingBox();
   expect(thumb).not.toBeNull();
   await page.mouse.click(thumb!.x + thumb!.width / 2, thumb!.y + thumb!.height / 2);
-  await expect(page).toHaveURL(`/app/mindmaps/${id}`);
+  await expect(page).toHaveURL(`${cloud.origin}/app/mindmaps/${id}`);
+  const canvas = page.getByRole("application");
+  await expect(canvas.getByRole("treeitem", { name: /^Q4 Roadmap,/ })).toBeVisible();
+  await expect(canvas.getByRole("treeitem", { name: /^Card grid,/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
 });
 
 test("Recent renders external-URL node images via HTML overlays instead of broken SVG image tags", async ({ page }) => {
