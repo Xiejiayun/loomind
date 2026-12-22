@@ -4,6 +4,7 @@ import { collectAllTopics, getTopicEvidenceState, richTextToPlainText, type Mind
 import { strFromU8, unzipSync } from "fflate";
 import type { AiSourcePassageInput, AiStreamRequest } from "../../../packages/ai/src/protocol.js";
 import type { MindmapIntentSpec } from "../../../packages/ai/src/intent.js";
+import { LIVE_HEADER } from "../src/drafts/shared.js";
 import { cloudBrowser, test } from "./cloud-worker.js";
 import { openAccountSettings } from "./fixtures.js";
 
@@ -126,6 +127,17 @@ async function prepareSources(page: Page, origin: string, optIntoPilot = false) 
   ]);
   expect(initialStream.status()).toBe(200);
   await initialStream.finished();
+}
+
+async function openSavedDecision(page: Page, origin: string, id: string, expectedTitle: string) {
+  const [snapshot] = await Promise.all([
+    page.waitForResponse((response) => response.url() === `${origin}/api/mindmaps/${id}`
+      && response.request().method() === "GET" && response.request().headers()[LIVE_HEADER.toLowerCase()] === "1"),
+    page.goto(`${origin}/app/mindmaps/${id}`),
+  ]);
+  expect(snapshot.status()).toBe(200);
+  expect(await snapshot.finished()).toBeNull();
+  await expect(topic(page, expectedTitle)).toBeVisible();
 }
 
 async function openChat(page: Page) {
@@ -285,8 +297,7 @@ test("selected originals survive clarification, proposal review, stale edits and
   const otherContext = await browser.newContext(desktop);
   try {
     const other = await cloud.openPage(otherContext, owner);
-    await other.goto(`${cloud.origin}/app/mindmaps/${id}`);
-    await expect(topic(other, editedClaim)).toBeVisible();
+    await openSavedDecision(other, cloud.origin, id, editedClaim);
     await page.getByRole("button", { name: "Deliver decision brief", exact: true }).click();
     const brief = page.getByRole("dialog", { name: "Deliver decision brief", exact: true });
     const frozen = brief.locator("[data-decision-snapshot]");
@@ -428,8 +439,7 @@ test("a concurrent manual edit prevents accepting an older source proposal", asy
   const manualTitle = "Keep the pilot paused pending security review";
   try {
     const other = await cloud.openPage(otherContext, owner);
-    await other.goto(`${cloud.origin}/app/mindmaps/${id}`);
-    await expect(topic(other, initialClaim)).toBeVisible();
+    await openSavedDecision(other, cloud.origin, id, initialClaim);
     await editTitle(other, initialClaim, manualTitle);
     await expect(topic(page, manualTitle)).toBeVisible({ timeout: 35_000 });
     await expect(review.getByRole("status")).toHaveText("Content changed: 2");
@@ -477,8 +487,7 @@ test("a missing local source snapshot blocks continuation instead of substitutin
     await mockAiAvailability(fresh);
     const attemptedRequests: string[] = [];
     await fresh.route("**/api/ai/stream", (route) => { attemptedRequests.push(route.request().url()); return route.abort(); });
-    await fresh.goto(`${cloud.origin}/app/mindmaps/${id}`);
-    await expect(topic(fresh, initialClaim)).toBeVisible();
+    await openSavedDecision(fresh, cloud.origin, id, initialClaim);
     const restoredChat = await openChat(fresh);
     await expect(restoredChat.getByRole("alert").filter({ hasText: "The selected originals could not be restored." })).toBeVisible();
     await restoredChat.getByRole("textbox").fill("Continue this decision using the original sources.");
