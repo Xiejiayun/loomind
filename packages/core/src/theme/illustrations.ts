@@ -1,8 +1,9 @@
-import { blocks, blockSize } from "../generated/illustrations/art.js";
+import { blockSize } from "../generated/illustrations/metadata.js";
 import { fluentIds } from "../generated/illustrations/ids.js";
 import type { FluentIllustrationId, JournalIllustrationId, MindmapThemeConfig, MindmapTopic, ThemeIllustrationId, TopicThemeRole } from "../model/document.js";
 import { decodeIllustrationBlock, isFluentIllustration } from "./illustration-data.js";
 import { suggestIllustration } from "./illustration-library.js";
+import { readIllustrationBlock } from "./illustration-source.js";
 import type { SkeletonSpec } from "./tokens.js";
 
 export type { ThemeIllustrationId } from "../model/document.js";
@@ -278,7 +279,7 @@ function fluentArtwork(id: FluentIllustrationId): string {
   const block = Math.floor(index / blockSize);
   let drawings = decodedBlocks.get(block);
   if (!drawings) {
-    drawings = decodeIllustrationBlock(blocks[block]);
+    drawings = decodeIllustrationBlock(readIllustrationBlock(block));
     decodedBlocks.set(block, drawings);
   }
   return `${shadow}${sparkles}<g transform="translate(10 2) scale(1.375)">${drawings[index % blockSize]}</g>`;

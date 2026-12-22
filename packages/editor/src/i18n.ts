@@ -287,6 +287,7 @@ const zh: EditorMessages = {
     studio: {
       artwork: "插画库", artTopic: "配图节点", autoArt: "自动匹配", noArt: "无插画", enableArt: (name) => `启用${name}，保留当前配色`,
       changeArt: "更换插画", defaultArt: "默认装饰",
+      artError: "插画库加载失败，请检查网络连接后重试。",
       occupied: "此节点已有图片或贴纸，将优先显示原图。", previousTopic: "上一个节点", nextTopic: "下一个节点",
       searchArt: "搜索插画", artCategory: "插画分类", moreArt: "加载更多",
       title: "主题工坊", browse: "主题库", customize: "自由搭配", original: "原图", preview: "预览", apply: "应用主题", reset: "还原",
@@ -1387,6 +1388,7 @@ const en: EditorMessages = {
     studio: {
       artwork: "Artwork", artTopic: "Topic to illustrate", autoArt: "Auto", noArt: "No art", enableArt: (name) => `Use ${name} with these colors`,
       changeArt: "Change illustration", defaultArt: "Default decoration",
+      artError: "Artwork could not load. Check your connection and try again.",
       occupied: "This topic already has an image or sticker. It takes priority.", previousTopic: "Previous topic", nextTopic: "Next topic",
       searchArt: "Search artwork", artCategory: "Artwork category", moreArt: "Show more",
       title: "Theme studio", browse: "Library", customize: "Customize", original: "Original", preview: "Preview", apply: "Apply theme", reset: "Reset",

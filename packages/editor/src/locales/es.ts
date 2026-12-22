@@ -129,6 +129,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "Dibujos", artTopic: "Tema que ilustrar", autoArt: "Auto", noArt: "Sin dibujo", enableArt: (name) => `Usar «${name}» con estos colores`,
       changeArt: "Cambiar ilustración", defaultArt: "Adorno predeterminado",
+      artError: "No se han podido cargar los dibujos. Comprueba tu conexión e inténtalo de nuevo.",
       occupied: "La imagen o pegatina de este tema tiene prioridad.", previousTopic: "Tema anterior", nextTopic: "Tema siguiente",
       searchArt: "Buscar dibujos", artCategory: "Categoría de dibujos", moreArt: "Ver más",
       title: "Estudio de temas", browse: "Biblioteca", customize: "Personalizar", original: "Original", preview: "Vista previa", apply: "Aplicar tema", reset: "Restablecer",

@@ -129,6 +129,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "Рисунки", artTopic: "Тема для иллюстрации", autoArt: "Авто", noArt: "Без рисунка", enableArt: (name) => `Включить «${name}», сохранив текущие цвета`,
       changeArt: "Сменить иллюстрацию", defaultArt: "Стандартный декор",
+      artError: "Не удалось загрузить рисунки. Проверьте подключение и повторите попытку.",
       occupied: "Сначала отображается картинка или стикер этой темы.", previousTopic: "Предыдущая тема", nextTopic: "Следующая тема",
       searchArt: "Поиск рисунков", artCategory: "Категория рисунков", moreArt: "Показать ещё",
       title: "Студия тем", browse: "Библиотека", customize: "Настроить", original: "Оригинал", preview: "Просмотр", apply: "Применить", reset: "Сбросить",

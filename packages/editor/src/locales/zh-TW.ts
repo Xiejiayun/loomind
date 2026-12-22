@@ -166,6 +166,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "插畫庫", artTopic: "配圖節點", autoArt: "自動配圖", noArt: "無插畫", enableArt: (name) => `啟用${name}，保留目前配色`,
       changeArt: "更換插畫", defaultArt: "預設裝飾",
+      artError: "插畫庫載入失敗，請檢查網路連線後重試。",
       occupied: "這個節點已有圖片或貼紙，會優先顯示原圖。", previousTopic: "上一個節點", nextTopic: "下一個節點",
       searchArt: "搜尋插畫", artCategory: "插畫分類", moreArt: "載入更多",
       title: "主題工坊", browse: "主題庫", customize: "自由搭配", original: "原圖", preview: "預覽", apply: "套用主題", reset: "還原",

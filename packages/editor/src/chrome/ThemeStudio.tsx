@@ -8,6 +8,7 @@ import {
 } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { showsIllustrations, useArtworkStatus } from "../ArtworkStatus.js";
 import { ThemeIllustrations } from "./ThemeIllustrations.js";
 import { ThemeMapPreview } from "./ThemeMapPreview.js";
 import { ThemeMixer } from "./ThemeMixer.js";
@@ -90,7 +91,7 @@ export function ThemeStudio({ measurer, isDark, appearance, initialArtTopicId, o
 
   const base = useMemo(() => applyThemePatch(doc.theme, sheet.theme), [doc.theme, sheet.theme]);
   const draft = useMemo(() => patch ? applyThemePatch(base, patch) : base, [base, patch]);
-  const artEnabled = Boolean(getSkeleton(draft.skeletonId).illustrations && draft.showIllustrations !== false);
+  const artEnabled = showsIllustrations(draft);
   const previewDoc = useMemo(() => {
     if (!artEnabled || !edits.size) return doc;
     const update = (topic: MindmapTopic) => edits.has(topic.id) ? { ...topic, illustrationId: edits.get(topic.id) } : topic;
@@ -103,6 +104,10 @@ export function ThemeStudio({ measurer, isDark, appearance, initialArtTopicId, o
   ));
   const changed = themeChanged || (artEnabled && edits.size > 0);
   const visible = original ? base : draft;
+  const previewNeedsArt = showsIllustrations(visible);
+  const artworkStatus = useArtworkStatus(previewNeedsArt || tab === "art");
+  const hideArtwork = previewNeedsArt && !!artworkStatus;
+  const previewTheme = useMemo(() => hideArtwork ? { ...visible, showIllustrations: false } : visible, [hideArtwork, visible]);
   const info = getSkeletonInfo(visible.skeletonId, locale);
   const saved = favorites?.some(item => themeKey(item) === themeKey(visible));
   const saveLabel = saved ? text.remove : text.save;
@@ -170,9 +175,11 @@ export function ThemeStudio({ measurer, isDark, appearance, initialArtTopicId, o
           </header>
           <div className="lm-studio-body">
             <section className="lm-studio-stage">
-              <ThemeMapPreview doc={original ? doc : previewDoc} measurer={measurer} theme={visible} appearance={appearance}
-                original={original} onCompare={setOriginal} editingTopic={tab === "art" ? artTopic : undefined}
-                onSelectTopic={artEnabled && !original ? id => { setArtTopic(id); setTab("art"); } : undefined} />
+              {hideArtwork && tab !== "art" ? artworkStatus : (
+                <ThemeMapPreview doc={original ? doc : previewDoc} measurer={measurer} theme={previewTheme} appearance={appearance}
+                  original={original} onCompare={setOriginal} editingTopic={tab === "art" ? artTopic : undefined}
+                  onSelectTopic={artEnabled && !original && !hideArtwork ? id => { setArtTopic(id); setTab("art"); } : undefined} />
+              )}
               <div className="lm-studio-caption">
                 <div className="min-w-0" aria-live="polite" aria-atomic="true">
                   <div className="truncate font-semibold">{info.name} · {getPaletteLabel(visible.paletteId, locale)}</div>
@@ -197,9 +204,11 @@ export function ThemeStudio({ measurer, isDark, appearance, initialArtTopicId, o
                 <ThemeMixer theme={draft} appearance={appearance} onChange={customize} />
               </Tabs.Content>
               <Tabs.Content value="art" className="lm-studio-library">
-                <ThemeIllustrations root={previewDoc === doc ? sheet.rootTopic : previewDoc.sheets[0].rootTopic}
-                  topicId={artTopic} onSelectTopic={setArtTopic} enabled={artEnabled} onPick={pick}
-                  onEnable={() => customize({ ...(getSkeleton(draft.skeletonId).illustrations ? {} : { skeletonId: "illustrated-journal" }), showIllustrations: true })} />
+                {tab === "art" && (artworkStatus ??
+                  <ThemeIllustrations root={previewDoc === doc ? sheet.rootTopic : previewDoc.sheets[0].rootTopic}
+                    topicId={artTopic} onSelectTopic={setArtTopic} enabled={artEnabled} onPick={pick}
+                    onEnable={() => customize({ ...(getSkeleton(draft.skeletonId).illustrations ? {} : { skeletonId: "illustrated-journal" }), showIllustrations: true })} />
+                )}
               </Tabs.Content>
             </Tabs.Root>
           </div>
@@ -213,7 +222,7 @@ export function ThemeStudio({ measurer, isDark, appearance, initialArtTopicId, o
               {text.allSheets}
             </label>}
             <Dialog.Close className="ml-auto">{t.cancel}</Dialog.Close>
-            <button type="button" className="lm-studio-apply" disabled={original || !changed} onClick={apply}>
+            <button type="button" className="lm-studio-apply" disabled={original || !changed || (artEnabled && !!artworkStatus)} onClick={apply}>
               <Check size={15} />{text.apply}
             </button>
           </footer>

@@ -66,6 +66,10 @@ const svg = serializeToSvg(doc);
 
 源码仓库在 `pnpm install --frozen-lockfile` 的 `postinstall` 和 `@loomind/core` 构建时运行 `packages/core/scripts/build-illustrations.mjs`，从锁定的 Iconify 与 [Emojibase](https://github.com/milesj/emojibase) 数据包生成本地索引和分块压缩的 SVG。若安装时禁用了脚本，开发前请从根目录运行 `node packages/core/scripts/build-illustrations.mjs`。发布包已包含生成结果和 [第三方许可](../packages/core/ARTWORK-NOTICES.txt)，使用 SDK 不需要另装素材包或访问外部图库。
 
+SDK 的插画匹配、布局和 SVG 导出仍是同步调用，不需要预加载。只有托管 Web 应用的 `webArtworkPlugin` 会把 core 的素材读取和 editor 的就绪状态接到同一个按需加载器。首个带插画的画布、缩略图、主题预览或插画库面板会请求带内容指纹的同源素材，浏览器按构建时生成的摘要校验。同一页面共享请求和已加载的数据，不能据此保证离线冷启动。
+
+加载中或失败时，画布仅在布局时暂时省略插画，不修改导图中的主题、手选插画或提示。文本编辑和完整备份仍可用；应用带插画的主题预览、演说和图形导出要等素材就绪。网络恢复后可原地重试，无需刷新编辑器。
+
 只需文档模型时可从 `@loomind/core/model` 导入；只需语言状态时可从 `@loomind/core/i18n` 导入。需要 CRDT 时再从 `@loomind/core/loro` 导入 `LoroSyncAdapter` 并传给编辑器的 `adapter`；传输、权限和存储仍由宿主负责。使用 Vite 接入 Loro 时，可参考 `apps/web/vite.config.ts` 中的 `loroStreamingWasmPlugin()`（通过流式 `.wasm?url` 加载并配合 `build.target: "esnext"` 与 `optimizeDeps.exclude: ["loro-crdt"]`）；普通编辑器不需要此插件。
 
 ## 示例二：嵌入 React 编辑器

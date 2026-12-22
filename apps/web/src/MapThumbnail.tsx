@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { applyThemePatch, getThemePalette, getThemePaper, hex8ToCss, serializeToSvg, type MindmapDocument } from "@mindmap/core";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { applyThemePatch, getSkeleton, getThemePalette, getThemePaper, hex8ToCss, serializeToSvg, type MindmapDocument } from "@mindmap/core";
 import { DomTextMeasurer } from "@mindmap/editor/dom-measurer";
 import { useI18n } from "./i18n.js";
+import { useIllustrationLibrary } from "./illustration-source.js";
 import {
   thumbnailCache,
   type ThumbnailExternalImage,
@@ -62,13 +63,21 @@ export function MapThumbnail({ doc, appearance, cacheKey }: { doc?: MindmapDocum
   }>();
   const preview = state?.doc === doc && state?.appearance === appearance && state?.cacheKey === cacheKey ? state?.preview : undefined;
   const hasExternalImages = Boolean(preview?.externalImages?.length && preview.viewBox);
+  const theme = useMemo(() => {
+    if (!doc) return;
+    const sheet = doc.sheets.find((item) => item.id === doc.activeSheetId) ?? doc.sheets[0];
+    return applyThemePatch(doc.theme, sheet.theme);
+  }, [doc]);
+  const artwork = useIllustrationLibrary(Boolean(theme && getSkeleton(theme.skeletonId).illustrations && theme.showIllustrations !== false));
 
   useEffect(() => {
-    if (!doc) { setState(undefined); return; }
+    if (!doc || !theme) { setState(undefined); return; }
+    if (artwork) {
+      setState(artwork.failed ? { doc, appearance, cacheKey, preview: null } : undefined);
+      return;
+    }
     try {
       const { blob, ...rest } = thumbnailCache.getOrCreate(cacheKey, appearance, () => {
-        const sheet = doc.sheets.find((item) => item.id === doc.activeSheetId) ?? doc.sheets[0];
-        const theme = applyThemePatch(doc.theme, sheet.theme);
         const externalImages: ThumbnailExternalImage[] = [];
         let viewBox: ThumbnailViewBox | undefined;
         const svg = serializeToSvg(doc, {
@@ -104,7 +113,7 @@ export function MapThumbnail({ doc, appearance, cacheKey }: { doc?: MindmapDocum
       setState({ doc, appearance, cacheKey, preview: { src, ...rest } });
       return () => URL.revokeObjectURL(src);
     } catch { setState({ doc, appearance, cacheKey, preview: null }); }
-  }, [doc, appearance, cacheKey]);
+  }, [doc, theme, appearance, cacheKey, artwork]);
 
   useLayoutEffect(() => {
     const viewBox = preview?.viewBox;

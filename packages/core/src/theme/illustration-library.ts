@@ -1,4 +1,4 @@
-import { categories, catalogJson } from "../generated/illustrations/catalog.js";
+import { categories } from "../generated/illustrations/metadata.js";
 import { emojiIds } from "../generated/illustrations/emoji.js";
 import { fluentIds } from "../generated/illustrations/ids.js";
 import { getLocale, type Locale } from "../i18n.js";
@@ -8,6 +8,7 @@ import {
   type FluentIllustrationId, type JournalIllustrationId, type MindmapTopic, type ThemeIllustrationId,
 } from "../model/document.js";
 import { isFluentIllustration } from "./illustration-data.js";
+import { readIllustrationCatalog, type IllustrationCatalog } from "./illustration-source.js";
 
 function artwork(
   zh: string, traditional: string, en: string, ja: string, ko: string,
@@ -92,11 +93,10 @@ const library = {
     "星图|星圖|星星|constellations|stars|constelaciones|sternbilder|constelações|созвездия"),
 } satisfies Record<JournalIllustrationId, ReturnType<typeof artwork>>;
 
-type FluentEntry = { category: string; labels: Record<Locale, string>; tags: string };
-let fluentCatalog: Record<FluentIllustrationId, FluentEntry> | undefined;
+let fluentCatalog: IllustrationCatalog | undefined;
 
-function getFluentCatalog(): Record<FluentIllustrationId, FluentEntry> {
-  return fluentCatalog ??= JSON.parse(catalogJson);
+function getFluentCatalog(): IllustrationCatalog {
+  return fluentCatalog ??= readIllustrationCatalog();
 }
 
 export function getIllustrationLabel(id: ThemeIllustrationId, locale: Locale = getLocale()): string {
