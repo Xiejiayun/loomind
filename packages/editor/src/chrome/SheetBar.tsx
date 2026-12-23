@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { Map, Maximize, Minus, Plus, X } from "lucide-react";
-import { createSheet, generateId, type MindmapLayoutResult } from "@loomind/core";
+import { createRichText, createSheet, generateId, type MindmapLayoutResult } from "@loomind/core";
 import { computeFitCameraForBounds, resetZoomCentered, stepZoomCamera } from "../canvas/viewport-camera.js";
 import { PendingInlineEdit, useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
@@ -74,7 +74,11 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
   const handleAddSheet = () => {
     const id = generateId("sheet", new Set(doc.deletedIds));
     const idx = doc.sheets.length + 1;
-    dispatch({ type: "sheet/add", sheet: createSheet(id, t.sheetBar.newSheetName(idx)) });
+    const sheet = createSheet(id, t.sheetBar.newSheetName(idx));
+    sheet.rootTopic.children.forEach((child, index) => {
+      child.title = createRichText(`${t.dock.subtopic} ${index + 1}`);
+    });
+    dispatch({ type: "sheet/add", sheet });
   };
 
   const getViewportDims = () => {
