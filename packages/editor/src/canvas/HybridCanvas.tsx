@@ -379,17 +379,14 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    let lastW = 0;
-    let lastH = 0;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width <= 0 || rect.height <= 0) return;
       const w = Math.round(rect.width);
       const h = Math.round(rect.height);
-      if (w === lastW && h === lastH) return;
-      lastW = w;
-      lastH = h;
-      setViewportSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      const current = sceneRef.current.viewportSize;
+      if (w === Math.round(current.width) && h === Math.round(current.height)) return;
+      setViewportSize({ width: w, height: h });
       if (!userMovedCameraRef.current) {
         const next = computeFitCameraRef.current(w, h);
         cameraRef.current = next;

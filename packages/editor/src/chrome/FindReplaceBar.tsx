@@ -5,7 +5,6 @@ import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import {
   buildReplaceCommandsForTopic,
-  findAncestorTopicIds,
   type TopicSearchMatch,
 } from "./find-replace.js";
 
@@ -24,7 +23,7 @@ interface FindReplaceBarProps {
   onToggleCaseSensitive: () => void;
   onToggleShowReplace: () => void;
   onActiveTopicChange: (topicId: string | null) => void;
-  onFocusTopic: (topicId: string) => void;
+  onFocusTopic: (topicId: string, coalesceKey: string) => void;
   onClose: () => void;
 }
 
@@ -48,7 +47,6 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
 }) => {
   const doc = useMindmapStore((s) => s.doc);
   const dispatch = useMindmapStore((s) => s.dispatch);
-  const selectTopics = useMindmapStore((s) => s.selectTopics);
   const { t } = useEditorI18n();
   const findInputRef = useRef<HTMLInputElement>(null);
   const revealSessionKeyRef = useRef(`find-reveal:${Date.now()}`);
@@ -68,24 +66,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   if (!open) return null;
 
   const revealMatch = (match: TopicSearchMatch) => {
-    const ancestors = findAncestorTopicIds(sheet, match.topicId);
-    const topicMap = collectAllTopics(sheet);
-    const expandCommands = ancestors
-      .filter((ancId) => Boolean(topicMap.get(ancId)?.collapsed))
-      .map((ancId) => ({
-        type: "topic/toggleCollapse" as const,
-        sheetId: sheet.id,
-        topicId: ancId,
-        collapsed: false,
-      }));
-    if (expandCommands.length > 0) {
-      dispatch(
-        { type: "batch", sheetId: sheet.id, commands: expandCommands },
-        { coalesceKey: revealSessionKeyRef.current, coalesceWindowMs: null },
-      );
-    }
-    selectTopics([match.topicId]);
-    requestAnimationFrame(() => onFocusTopic(match.topicId));
+    onFocusTopic(match.topicId, revealSessionKeyRef.current);
   };
 
   const stepMatch = (delta: 1 | -1) => {
