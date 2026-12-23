@@ -150,6 +150,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "그림", artTopic: "그림을 넣을 주제", autoArt: "자동", noArt: "그림 없음", enableArt: (name) => `현재 색상으로 ${name} 사용`,
       changeArt: "그림 변경", defaultArt: "기본 장식",
+      artError: "그림을 불러오지 못했습니다. 연결을 확인한 후 다시 시도하세요.",
       occupied: "이 주제에 있는 이미지나 스티커가 먼저 표시됩니다.", previousTopic: "이전 주제", nextTopic: "다음 주제",
       searchArt: "그림 검색", artCategory: "그림 분류", moreArt: "더 보기",
       title: "테마 스튜디오", browse: "라이브러리", customize: "직접 꾸미기", original: "원본", preview: "미리 보기", apply: "테마 적용", reset: "초기화",

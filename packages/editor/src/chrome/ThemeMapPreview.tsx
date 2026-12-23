@@ -31,6 +31,7 @@ export function ThemeMapPreview({ doc, measurer, theme, appearance, original, on
   const palette = getThemePalette(theme, appearance);
   const engine = useMemo(() => new LayoutEngine(measurer), [measurer]);
   const [image, setImage] = useState<PreviewImage | null>();
+  const [inlineSvg, setInlineSvg] = useState(false);
   const [zoom, setZoom] = useState(1);
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<{ left: number; top: number } | null>(null);
@@ -52,7 +53,8 @@ export function ThemeMapPreview({ doc, measurer, theme, appearance, original, on
           const node = layout.nodes.get(id);
           return node ? [{ id, box: node.box }] : [];
         });
-        url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
+        url = inlineSvg ? `data:image/svg+xml,${encodeURIComponent(svg)}`
+          : URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
         setImage({ src: url, viewBox: `${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`, topics });
       } catch {
         setImage(null);
@@ -60,9 +62,9 @@ export function ThemeMapPreview({ doc, measurer, theme, appearance, original, on
     });
     return () => {
       cancelAnimationFrame(frame);
-      if (url) URL.revokeObjectURL(url);
+      if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
     };
-  }, [doc, sheet, theme, appearance, engine, measurer]);
+  }, [doc, sheet, theme, appearance, engine, measurer, inlineSvg]);
 
   useLayoutEffect(() => {
     const area = viewport.current;
@@ -107,7 +109,8 @@ export function ThemeMapPreview({ doc, measurer, theme, appearance, original, on
         }}
         onLostPointerCapture={() => { drag.current = null; }}>
         {image && <div className="relative" style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}>
-          <img alt={sheet.title} draggable={false} src={image.src} onError={() => setImage(null)} className="size-full object-contain" />
+          <img alt={sheet.title} draggable={false} src={image.src} className="size-full object-contain"
+            onError={() => image.src.startsWith("blob:") ? setInlineSvg(true) : setImage(null)} />
           {onSelectTopic && <svg className="lm-art-overlay" viewBox={image.viewBox} aria-hidden="true">
             {image.topics.map(({ id, box }) => (
               <rect key={id} data-art-topic={id} data-selected={id === editingTopic} onClick={() => { if (!panned.current) onSelectTopic(id); }}

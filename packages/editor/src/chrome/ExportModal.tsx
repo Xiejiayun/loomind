@@ -24,7 +24,7 @@ import { resolveActivePitchDeck } from "../pitch/compiler.js";
 import { useExportAction } from "../use-export-action.js";
 import { FileDialog } from "./FileDialog.js";
 
-export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: TextMeasurer; isDark?: boolean; onClose: () => void }> = ({ layout, measurer, isDark = false, onClose }) => {
+export const ExportModal: React.FC<{ layout: MindmapLayoutResult; artworkStatus?: React.ReactNode; measurer: TextMeasurer; isDark?: boolean; onClose: () => void }> = ({ layout, artworkStatus, measurer, isDark = false, onClose }) => {
   const doc = useMindmapStore((state) => state.doc);
   const { locale, t } = useEditorI18n();
   const { status, imageTooLarge, format, runExport } = useExportAction();
@@ -63,6 +63,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
 
   return (
     <FileDialog title={t.exportModal.title} description={t.exportModal.desc} isDark={isDark} onClose={onClose}>
+      {artworkStatus}
       <div className="mb-2 text-[11px] font-semibold text-[var(--lm-text-secondary)]">{t.exportModal.exportHeading}</div>
       <fieldset disabled={status === "exporting"} aria-label={t.exportModal.exportHeading} className="grid grid-cols-2 gap-2.5 text-xs max-sm:grid-cols-1">
         <ExportBtn
@@ -86,6 +87,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
         />
         <ExportBtn
           badge="PDF"
+          disabled={!!artworkStatus}
           badgeClass={isDark ? "bg-rose-500/15 text-rose-300" : "bg-rose-50 text-rose-600"}
           label={status === "exporting" && format === "pdf" ? t.exportModal.pdfExporting : t.exportModal.pdfLabel}
           desc={t.exportModal.pdfDesc}
@@ -94,6 +96,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
         />
         <ExportBtn
           badge="PNG 1×"
+          disabled={!!artworkStatus}
           badgeClass={isDark ? "bg-sky-500/15 text-sky-300" : "bg-sky-50 text-sky-600"}
           label={t.exportModal.png1xLabel}
           desc={t.exportModal.png1xDesc}
@@ -108,6 +111,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
         />
         <ExportBtn
           badge="PNG 2×"
+          disabled={!!artworkStatus}
           badgeClass={isDark ? "bg-sky-500/15 text-sky-300" : "bg-sky-50 text-sky-600"}
           label={t.exportModal.png2xLabel}
           desc={t.exportModal.png2xDesc}
@@ -124,6 +128,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
         />
         <ExportBtn
           badge="PNG 3×"
+          disabled={!!artworkStatus}
           badgeClass={isDark ? "bg-cyan-500/15 text-cyan-300" : "bg-cyan-50 text-cyan-700"}
           label={t.exportModal.png3xLabel}
           desc={t.exportModal.png3xDesc}
@@ -144,6 +149,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
         />
         <ExportBtn
           badge="SVG"
+          disabled={!!artworkStatus}
           badgeClass={isDark ? "bg-amber-500/15 text-amber-300" : "bg-amber-50 text-amber-700"}
           label={t.exportModal.svgLabel}
           desc={t.exportModal.svgDesc}
@@ -152,6 +158,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
         />
         <ExportBtn
           badge="PPTX"
+          disabled={!!artworkStatus}
           badgeClass={isDark ? "bg-orange-500/15 text-orange-300" : "bg-orange-50 text-orange-600"}
           label={t.exportModal.pptxLabel}
           desc={t.exportModal.pptxDesc}
@@ -263,7 +270,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; measurer: Text
           </ul>
         )}
       </div>
-      {pptxWarning && (
+      {pptxWarning && !artworkStatus && (
         <div
           role="alertdialog"
           aria-label={t.pitch.exportReadinessTitle}
@@ -329,11 +336,13 @@ const ExportBtn: React.FC<{
   badgeClass: string;
   label: string;
   desc: string;
+  disabled?: boolean;
   onPreview?: () => void;
   onClick: () => void;
-}> = ({ badge, badgeClass, label, desc, onPreview, onClick }) => (
+}> = ({ badge, badgeClass, label, desc, disabled, onPreview, onClick }) => (
   <button
     type="button"
+    disabled={disabled}
     onMouseEnter={onPreview}
     onFocus={onPreview}
     onClick={onClick}

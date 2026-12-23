@@ -442,25 +442,28 @@ test("an empty workspace accepts input before thumbnail artwork finishes loading
   await useWorkspaceFixtures(page);
   const artworkGate = Promise.withResolvers<void>();
   let artworkRequests = 0;
-  await page.route("**/assets/artwork-*.js", async (route) => {
+  await page.route("**/assets/artwork-*", async (route) => {
     artworkRequests++;
     await artworkGate.promise;
     await route.continue();
   });
 
   const prompt = page.locator("#lm-home-prompt");
+  const picker = page.getByRole("dialog");
   try {
     await page.goto("/app", { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("button", { name: "Create blank map", exact: true })).toBeVisible();
     await prompt.fill("Plan the launch");
     await expect(prompt).toHaveValue("Plan the launch");
+    expect(artworkRequests).toBe(0);
+    await page.getByRole("button", { name: "Templates", exact: true }).click();
+    await expect.poll(() => artworkRequests).toBe(1);
+    await expect(picker.locator(".lm-thumb-image").first()).toBeVisible();
   } finally {
     artworkGate.resolve();
   }
-  await page.getByRole("button", { name: "Templates", exact: true }).click();
-  const picker = page.getByRole("dialog");
   await expect(picker.locator(".lm-thumb-image")).toHaveCount(18);
-  expect(artworkRequests).toBeGreaterThan(0);
+  expect(artworkRequests).toBe(1);
   await picker.getByRole("button", { name: "Close", exact: true }).click();
   await expect(prompt).toHaveValue("Plan the launch");
 });

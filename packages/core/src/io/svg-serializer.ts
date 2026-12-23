@@ -1,4 +1,4 @@
-import { artworkNotices } from "../generated/illustrations/art.js";
+import { artworkNotices } from "../generated/illustrations/metadata.js";
 import { LayoutEngine } from "../layout/engine.js";
 import { EDGE_LABEL_LINE_HEIGHT, measureEdgeLabel } from "../layout/edge-label.js";
 import { HeadlessTextMeasurer, type TextMeasurer } from "../layout/measurer.js";

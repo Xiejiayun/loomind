@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { defineConfig, type Plugin } from "vite";
+import { fileURLToPath } from "node:url";
+import { defineConfig, normalizePath, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { resolveLocalPorts } from "../../scripts/local-ports.mjs";
@@ -58,8 +59,20 @@ function katexWoff2OnlyPlugin(): Plugin {
   };
 }
 
+function webArtworkPlugin(): Plugin {
+  const source = normalizePath(fileURLToPath(new URL("./src/illustration-source.ts", import.meta.url)));
+  return {
+    name: "loomind-web-artwork",
+    enforce: "pre",
+    resolveId(id, importer) {
+      if (id !== "./illustration-source.js" || !importer) return null;
+      return /\/packages\/(?:core\/src\/theme|editor\/src)\//.test(importer.replaceAll("\\", "/")) ? source : null;
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [loroStreamingWasmPlugin(), katexWoff2OnlyPlugin(), react(), tailwindcss()],
+  plugins: [loroStreamingWasmPlugin(), webArtworkPlugin(), katexWoff2OnlyPlugin(), react(), tailwindcss()],
   optimizeDeps: {
     exclude: ["loro-crdt"],
     esbuildOptions: {
@@ -72,8 +85,6 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const normalized = id.replace(/\\/g, "/");
-          if (normalized.endsWith("/packages/core/src/generated/illustrations/catalog.ts")) return "artwork-catalog";
-          if (normalized.endsWith("/packages/core/src/generated/illustrations/art.ts")) return "artwork-vectors";
           if (!normalized.includes("/node_modules/")) return;
           if (
             normalized.includes("/node_modules/react/") ||

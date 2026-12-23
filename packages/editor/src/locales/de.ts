@@ -129,6 +129,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     studio: {
       artwork: "Bilder", artTopic: "Bild für Thema", autoArt: "Automatisch", noArt: "Kein Bild", enableArt: (name) => `„${name}“ mit diesen Farben verwenden`,
       changeArt: "Illustration ändern", defaultArt: "Standardmotiv",
+      artError: "Bilder konnten nicht geladen werden. Prüfe deine Verbindung und versuche es erneut.",
       occupied: "Das vorhandene Bild oder der Sticker hat Vorrang.", previousTopic: "Vorheriges Thema", nextTopic: "Nächstes Thema",
       searchArt: "Bilder suchen", artCategory: "Bildkategorie", moreArt: "Mehr anzeigen",
       title: "Designstudio", browse: "Bibliothek", customize: "Anpassen", original: "Original", preview: "Vorschau", apply: "Übernehmen", reset: "Zurücksetzen",

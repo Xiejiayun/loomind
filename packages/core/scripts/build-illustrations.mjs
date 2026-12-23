@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { URL } from "node:url";
@@ -84,17 +85,23 @@ for (let offset = 0; offset < drawings.length; offset += blockSize) {
 
 const output = new URL("../src/generated/illustrations/", import.meta.url);
 mkdirSync(output, { recursive: true });
-function emit(name, ...lines) {
-  const path = new URL(`${name}.ts`, output);
-  const source = lines.join("\n") + "\n";
+function write(name, source) {
+  const path = new URL(name, output);
   if (!existsSync(path) || readFileSync(path, "utf8") !== source) writeFileSync(path, source);
+}
+function emit(name, ...lines) {
+  write(`${name}.ts`, lines.join("\n") + "\n");
 }
 const notices = readFileSync(new URL("../ARTWORK-NOTICES.txt", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 emit("ids", `export const fluentIds = ${JSON.stringify(ids)} as const;`);
 emit("emoji", 'import type { ThemeIllustrationId } from "../../model/document.js";',
   `export const emojiIds: Readonly<Record<string, ThemeIllustrationId>> = ${JSON.stringify(byEmoji)};`);
-emit("catalog", 'import type { Locale } from "../../i18n.js";',
+emit("catalog", `export const catalogJson: string = ${JSON.stringify(JSON.stringify(catalog))};`);
+emit("art", `export const blocks: readonly string[] = ${JSON.stringify(blocks)};`);
+const payload = JSON.stringify({ catalog, blocks });
+write("artwork-library.json", payload);
+emit("metadata", 'import type { Locale } from "../../i18n.js";',
+  `export const artworkIntegrity = "sha384-${createHash("sha384").update(payload).digest("base64")}";`,
   `export const categories: Record<string, Record<Locale, string>> = ${JSON.stringify(categories)};`,
-  `export const catalogJson: string = ${JSON.stringify(JSON.stringify(catalog))};`);
-emit("art", `export const blockSize = ${blockSize};`, `export const blocks: readonly string[] = ${JSON.stringify(blocks)};`,
+  `export const blockSize = ${blockSize};`,
   `export const artworkNotices: string = ${JSON.stringify(notices)};`);

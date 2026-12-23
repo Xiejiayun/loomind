@@ -33,6 +33,7 @@ import type { AiChatMessage, AiChatPersistence, AiSourceTaskPersistence, AiSourc
 import { emitDecisionProposalAcceptance, emitDecisionProposalEvents, emitDecisionTaskEvent } from "./decision-task-events.js";
 import { acceptAiProposalsWithRecovery, type AiProposalRecoveryPersistence, type AiProposalRecoveryRecord } from "./proposal-recovery.js";
 import { ProposalRecoveryDialog } from "./chrome/ProposalRecoveryDialog.js";
+import { showsIllustrations, useArtworkStatus } from "./ArtworkStatus.js";
 import { HybridCanvas } from "./canvas/HybridCanvas.js";
 import { Minimap } from "./canvas/Minimap.js";
 import { collectMapPitchContext, filterProposalSelectedChildren, type MapPitchSourceContext } from "./chrome/ai-intent-helpers.js";
@@ -40,6 +41,7 @@ import type { AiChatPanelProps, QueuedAiRequest } from "./chrome/AiChatPanel.js"
 import { CanvasDock } from "./chrome/CanvasDock.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
 import { EvidenceDrawer } from "./chrome/EvidenceDrawer.js";
+import { FileDialog } from "./chrome/FileDialog.js";
 import { VideoPreviewPlayer, type VideoPreviewTarget } from "./chrome/VideoPreviewPlayer.js";
 import { captureDecisionBriefSnapshot, type SavedDocumentRevisionResolver } from "./chrome/decision-brief-snapshot.js";
 import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
@@ -429,9 +431,14 @@ const MindmapEditorInner: React.FC<
 
   const activeSheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const initialRootId = useRef(activeSheet.rootTopic.id);
-  const isDark = chromeTheme
-    ? chromeTheme === "dark"
-    : getThemePalette(applyThemePatch(doc.theme, activeSheet.theme)).isDark;
+  const activeTheme = useMemo(() => applyThemePatch(doc.theme, activeSheet.theme), [doc.theme, activeSheet.theme]);
+  const isDark = chromeTheme ? chromeTheme === "dark" : getThemePalette(activeTheme).isDark;
+  const artworkStatus = useArtworkStatus(showsIllustrations(activeTheme));
+  const hideArtwork = Boolean(artworkStatus);
+  const layoutDoc = useMemo(() => hideArtwork ? {
+    ...doc,
+    sheets: doc.sheets.map(sheet => sheet === activeSheet ? { ...sheet, theme: { ...sheet.theme, showIllustrations: false } } : sheet),
+  } : doc, [doc, activeSheet, hideArtwork]);
 
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [studio, setStudio] = useState<{ artTopicId?: string } | null>(null);
@@ -711,17 +718,17 @@ const MindmapEditorInner: React.FC<
   const prepareLayout = useMemo(() => createLayoutPreparer(engineRef.current!), []);
 
   const placeLayout = useMemo(
-    () => prepareLayout(doc, { drillRootId, appearance: chromeTheme, dirtyTopicIds }),
-    [doc, drillRootId, chromeTheme, dirtyTopicIds, prepareLayout],
+    () => prepareLayout(layoutDoc, { drillRootId, appearance: chromeTheme, dirtyTopicIds }),
+    [layoutDoc, drillRootId, chromeTheme, dirtyTopicIds, prepareLayout],
   );
   const layout = useMemo(() => placeLayout(), [placeLayout]);
 
   const exportLayout = useMemo(
     () =>
-      fileAction === "export" && chromeTheme === "dark" && (activeSheet.theme?.paletteId ?? doc.theme.paletteId) === "workspace"
-        ? engineRef.current!.compute(doc, doc.activeSheetId, { drillRootId })
+      fileAction === "export" && chromeTheme === "dark" && activeTheme.paletteId === "workspace"
+        ? engineRef.current!.compute(layoutDoc, layoutDoc.activeSheetId, { drillRootId })
         : layout,
-    [fileAction, chromeTheme, activeSheet, doc, drillRootId, layout],
+    [fileAction, chromeTheme, activeTheme, layoutDoc, drillRootId, layout],
   );
 
   const toggleAiPanel = useCallback(() => {
@@ -1211,6 +1218,10 @@ const MindmapEditorInner: React.FC<
         proposalRecoveryCount={proposalRecovery.length}
       />
 
+      {artworkStatus && !studio && !pitchMode && fileAction !== "export" && (
+        <div className="shrink-0 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)]">{artworkStatus}</div>
+      )}
+
       {!readOnly && (proposalRecoveryPersistence || proposalRecovery.length > 0) && (proposalBusy || (recoveryError && !recoveryOpen)) &&
         <div className="shrink-0 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] px-3 py-2 text-xs">
           {proposalBusy && <p role="status">{t.proposalRecovery.saving}</p>}
@@ -1369,7 +1380,7 @@ const MindmapEditorInner: React.FC<
       <ContextMenu
         menu={contextMenu}
         onDetach={(topicId) => {
-          const sheetLayout = drillRootId ? engineRef.current!.compute(doc, activeSheet.id, { appearance: chromeTheme }) : layout;
+          const sheetLayout = drillRootId ? engineRef.current!.compute(layoutDoc, activeSheet.id, { appearance: chromeTheme }) : layout;
           const box = sheetLayout.nodes.get(topicId)?.box;
           if (box) dispatch({ type: "topic/detachToFloating", sheetId: activeSheet.id, topicId, pos: { x: box.x, y: box.y } });
         }}
@@ -1419,7 +1430,7 @@ const MindmapEditorInner: React.FC<
           overlay
           onClose={() => setFileAction(null)}
         >
-          <LazyExportModal isDark={isDark} layout={exportLayout} measurer={measurer} onClose={() => setFileAction(null)} />
+          <LazyExportModal isDark={isDark} layout={exportLayout} artworkStatus={artworkStatus} measurer={measurer} onClose={() => setFileAction(null)} />
         </EditorErrorBoundary>
       )}
       {deliverySnapshot && <EditorErrorBoundary label={t.decisionBrief.title} overlay onClose={() => setDeliverySnapshot(null)}>
@@ -1446,7 +1457,12 @@ const MindmapEditorInner: React.FC<
           />
         </EditorErrorBoundary>
       )}
-      {pitchMode && (
+      {pitchMode && artworkStatus && (
+        <FileDialog title={t.toolbar.pitchTitle} description={t.format.studio.artwork} isDark={isDark} onClose={() => setPitchMode(false)}>
+          {artworkStatus}
+        </FileDialog>
+      )}
+      {pitchMode && !artworkStatus && (
         <EditorErrorBoundary
           label={t.toolbar.pitchTitle}
           overlay

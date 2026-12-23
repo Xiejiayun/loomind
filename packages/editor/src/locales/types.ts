@@ -220,7 +220,7 @@ export interface EditorMessages {
     themePresets: string;
     studio: {
       artwork: string; artTopic: string; autoArt: string; noArt: string; enableArt: (name: string) => string; occupied: string;
-      changeArt: string; defaultArt: string;
+      changeArt: string; defaultArt: string; artError: string;
       previousTopic: string; nextTopic: string; searchArt: string; artCategory: string; moreArt: string;
       title: string; browse: string; customize: string; original: string; preview: string; apply: string; reset: string;
       all: string; light: string; dark: string; saved: string; save: string; remove: string; empty: string; storageError: string;
