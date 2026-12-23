@@ -21,7 +21,8 @@ import {
   generateId,
 } from "@loomind/core";
 import { findExistingInlineAssetBySha256, processImageFileForTopic } from "../canvas/image-utils.js";
-import { useMindmapStore } from "../context.js";
+import { insertAndEditTopic } from "../canvas/insert-topic.js";
+import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 
 interface CanvasDockProps {
@@ -42,8 +43,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = React.memo(({
   const doc = useMindmapStore((s) => s.doc);
   const zenMode = useMindmapStore((s) => s.zenMode);
   const selectedTopicIds = useMindmapStore((s) => s.selectedTopicIds);
-  const selectTopics = useMindmapStore((s) => s.selectTopics);
-  const setEditingTopicId = useMindmapStore((s) => s.setEditingTopicId);
+  const storeApi = useMindmapStoreApi();
   const dispatch = useMindmapStore((s) => s.dispatch);
   const reportRejection = useMindmapStore((s) => s.reportRejection);
   const { t } = useEditorI18n();
@@ -59,9 +59,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = React.memo(({
 
   const handleAddChild = () => {
     const newId = generateId("t", deletedSet);
-    dispatch({ type: "topic/addChild", sheetId: sheet.id, parentId: primaryId, newId });
-    selectTopics([newId]);
-    requestAnimationFrame(() => setEditingTopicId(newId));
+    insertAndEditTopic(storeApi.getState(), { type: "topic/addChild", sheetId: sheet.id, parentId: primaryId, newId });
   };
 
   const handleAddSibling = () => {
@@ -70,15 +68,13 @@ export const CanvasDock: React.FC<CanvasDockProps> = React.memo(({
       return;
     }
     const newId = generateId("t", deletedSet);
-    dispatch({
+    insertAndEditTopic(storeApi.getState(), {
       type: "topic/addSibling",
       sheetId: sheet.id,
       targetId: primaryId,
       position: "after",
       newId,
     });
-    selectTopics([newId]);
-    requestAnimationFrame(() => setEditingTopicId(newId));
   };
 
   const handleAddBoundary = () => {

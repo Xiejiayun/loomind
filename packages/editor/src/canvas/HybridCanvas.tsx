@@ -20,7 +20,7 @@ import {
   type RichTextDoc,
 } from "@loomind/core";
 import { findAncestorTopicIds } from "../chrome/find-replace.js";
-import { useMindmapStore } from "../context.js";
+import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { buildSelectionAnnouncement } from "./a11y.js";
 import { canvasBackground } from "./canvas-background.js";
@@ -36,6 +36,7 @@ import {
 import { computePanToRevealNode, findNextTopicByArrow, type ArrowDirection } from "./navigation.js";
 import { positionDrop, resolveDropTarget, type DropTargetResolution } from "./drop-target.js";
 import { findExistingInlineAssetBySha256, processImageFileForTopic } from "./image-utils.js";
+import { insertAndEditTopic } from "./insert-topic.js";
 import { NodeLayer } from "./NodeLayer.js";
 import { applyRelationshipControlPreview, type RelationshipControlPreview } from "./relationship-preview.js";
 import { SpatialDiffBar, SpatialDiffLayer } from "./SpatialDiffLayer.js";
@@ -229,6 +230,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     };
   }, [readOnly, ensureTopicEditorPreloaded]);
 
+  const storeApi = useMindmapStoreApi();
   const doc = useMindmapStore((s) => s.doc);
   const camera = useMindmapStore((s) => s.camera);
   const cameraRef = useRef(camera);
@@ -1270,22 +1272,19 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       if (e.key === "Tab" && primaryId) {
         e.preventDefault();
         const newId = generateId("t", curDeletedSet);
-        dispatch({ type: "topic/addChild", sheetId: curSheet.id, parentId: primaryId, newId });
-        selectTopics([newId]);
-        requestAnimationFrame(() => {
-          setInitialEditChar(undefined);
-          setEditingTopicId(newId);
-        });
+        setInitialEditChar(undefined);
+        insertAndEditTopic(storeApi.getState(), { type: "topic/addChild", sheetId: curSheet.id, parentId: primaryId, newId });
         return;
       }
 
       if (e.key === "Enter" && primaryId && primaryId !== curSheet.rootTopic.id) {
         e.preventDefault();
         const newId = generateId("t", curDeletedSet);
+        setInitialEditChar(undefined);
         if (e.metaKey || e.ctrlKey) {
-          dispatch({ type: "topic/addParent", sheetId: curSheet.id, targetId: primaryId, newId });
+          insertAndEditTopic(storeApi.getState(), { type: "topic/addParent", sheetId: curSheet.id, targetId: primaryId, newId });
         } else {
-          dispatch({
+          insertAndEditTopic(storeApi.getState(), {
             type: "topic/addSibling",
             sheetId: curSheet.id,
             targetId: primaryId,
@@ -1293,11 +1292,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
             newId,
           });
         }
-        selectTopics([newId]);
-        requestAnimationFrame(() => {
-          setInitialEditChar(undefined);
-          setEditingTopicId(newId);
-        });
         return;
       }
 
@@ -1353,6 +1347,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    storeApi,
     dispatch,
     undo,
     redo,
@@ -1408,12 +1403,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     if ((e.target as HTMLElement).closest("[data-topic-id]")) return;
     const world = screenToWorld(e.clientX, e.clientY);
     const newId = generateId("flt", deletedSet);
-    dispatch({ type: "topic/addFloating", sheetId: sheet.id, newId, pos: world });
-    selectTopics([newId]);
-    requestAnimationFrame(() => {
-      setInitialEditChar(undefined);
-      setEditingTopicId(newId);
-    });
+    setInitialEditChar(undefined);
+    insertAndEditTopic(storeApi.getState(), { type: "topic/addFloating", sheetId: sheet.id, newId, pos: world });
   };
 
   // Multi-selection actions
@@ -1611,14 +1602,10 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     (parentId: string) => {
       const { sheet: curSheet, deletedSet: curDeleted } = sceneRef.current;
       const newId = generateId("t", curDeleted);
-      dispatch({ type: "topic/addChild", sheetId: curSheet.id, parentId, newId });
-      selectTopics([newId]);
-      requestAnimationFrame(() => {
-        setInitialEditChar(undefined);
-        setEditingTopicId(newId);
-      });
+      setInitialEditChar(undefined);
+      insertAndEditTopic(storeApi.getState(), { type: "topic/addChild", sheetId: curSheet.id, parentId, newId });
     },
-    [dispatch, selectTopics, setEditingTopicId],
+    [storeApi],
   );
 
   const singleSelectedId = selectedTopicIds.length === 1 ? selectedTopicIds[0] : null;
