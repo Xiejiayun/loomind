@@ -102,7 +102,7 @@ export function useWorkspaceInbox() {
 
   return {
     beginInviteRead, confirmDecision, pendingInvites, inviteError, dismissInviteError: () => setInviteError(""),
-    inbox, setInbox, loading, loadError, loadInbox,
+    inbox, loading, loadError, loadInbox,
   };
 }
 
@@ -120,7 +120,7 @@ export function NotificationInbox({
   onAfterNavigate?: () => void;
 }) {
   const { t, locale } = useI18n();
-  const { pendingInvites, inbox, setInbox, loading, loadError, loadInbox } = feed;
+  const { pendingInvites, inbox, loading, loadError, loadInbox } = feed;
   const [open, setOpen] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [busyInviteId, setBusyInviteId] = useState<string | null>(null);
@@ -137,7 +137,6 @@ export function NotificationInbox({
   }, [open]);
 
   function openInbox() {
-    setError("");
     setOpen(true);
     void loadInbox();
   }
@@ -168,17 +167,7 @@ export function NotificationInbox({
     setError("");
     try {
       await markNotificationsRead({ all: true });
-      setInbox((current) =>
-        current
-          ? {
-              ...current,
-              unreadMentions: 0,
-              unreadReviews: 0,
-              unreadCount: current.pendingInvites,
-              items: current.items.map((item) => (item.kind === "invite" ? item : { ...item, read: true })),
-            }
-          : current,
-      );
+      await loadInbox();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t.notifications.loadError);
     } finally {
@@ -226,19 +215,9 @@ export function NotificationInbox({
   function handleOpenNotification(item: NotificationItem) {
     const targetUrl = notificationTargetPath(item);
     if (!targetUrl || !item.mapId) return;
-    void markNotificationsRead({ mapId: item.mapId }).catch(() => {});
-    setInbox((current) =>
-      current
-        ? {
-            ...current,
-            items: current.items.map((entry) =>
-              entry.mapId === item.mapId && entry.kind !== "invite" ? { ...entry, read: true } : entry,
-            ),
-            unreadCount: current.items.filter(
-              (entry) => !entry.read && !(entry.mapId === item.mapId && entry.kind !== "invite"),
-            ).length,
-          }
-        : current,
+    void markNotificationsRead({ mapId: item.mapId }).then(
+      loadInbox,
+      reason => setError(reason instanceof Error ? reason.message : t.notifications.loadError),
     );
     dialogRef.current?.close();
     onAfterNavigate?.();
@@ -299,7 +278,7 @@ export function NotificationInbox({
             onClick={(event) => {
               if (event.target === dialogRef.current) dialogRef.current?.close();
             }}
-            onClose={() => setOpen(false)}
+            onClose={() => { setOpen(false); setError(""); }}
           >
             <div className="lm-modal-inner">
               <div className="lm-modal-heading">
@@ -308,7 +287,7 @@ export function NotificationInbox({
                   <h2 id="lm-notifications-title">{t.notifications.title}</h2>
                 </div>
                 <div className="lm-inbox-dialog-tools">
-                  {items.some((item) => !item.read && item.kind !== "invite") && (
+                  {inbox && inbox.unreadMentions + inbox.unreadReviews > 0 && (
                     <button
                       type="button"
                       className="lm-secondary-button lm-inbox-mark-all"
