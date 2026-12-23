@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { createDocument } from "@mindmap/core/model";
+import { createDocument, createRichText, createSheet, createTopic } from "@mindmap/core/model";
 import { openBlankEditor, useLocalFixtures } from "./fixtures.js";
 
 test.use({ viewport: { width: 1100, height: 800 }, isMobile: false, hasTouch: false });
@@ -32,6 +32,70 @@ test("Enter saves exactly the typed paragraphs, Shift+Enter adds a line, and Esc
   await expect(paragraphs).toHaveText(expectedText);
 });
 
+test("sandbox reload saves the focused rich title but not an edit canceled with Escape", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.goto("/sandbox");
+  const topic = page.getByRole("application").getByRole("treeitem").first();
+  const field = topic.locator(".ProseMirror[contenteditable=true]");
+  await topic.dblclick();
+  await expect(field).toBeFocused();
+  await field.fill("Keep this live title");
+  await field.press("ControlOrMeta+a");
+  await field.press("ControlOrMeta+b");
+  await expect(field.locator("strong")).toHaveText("Keep this live title");
+  await expect(field).toBeFocused();
+  await page.reload();
+  await expect(topic.locator("strong")).toHaveText("Keep this live title");
+
+  await topic.dblclick();
+  await expect(field).toBeFocused();
+  await field.fill("Discard this edit");
+  await field.press("Escape");
+  await expect(field).toHaveCount(0);
+  await page.reload();
+  await expect(topic.locator("strong")).toHaveText("Keep this live title");
+});
+
+test("sandbox reload commits the focused outline, sheet and callout fields", async ({ page }) => {
+  await useLocalFixtures(page);
+  const root = createTopic("root", "Report", {
+    note: { format: "markdown", text: "Original note" },
+    callout: { id: "callout", title: createRichText("Original callout") },
+  });
+  const draft = createDocument([createSheet("sheet", "Research", root)]);
+  await page.addInitScript(doc => {
+    const key = "loomind:sandbox-draft:v1";
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(doc));
+  }, draft);
+  await page.goto("/sandbox");
+  const row = page.locator('[data-outline-topic-id="root"]');
+  await row.getByText("Report", { exact: true }).dblclick();
+  await row.getByRole("textbox").fill("Field report");
+  await page.reload();
+  await expect(row).toContainText("Field report");
+
+  const toggleNote = row.getByRole("button", { name: "Toggle / edit note" });
+  const note = page.getByRole("tree", { name: "Outline", exact: true }).locator("textarea");
+  await toggleNote.click();
+  await note.fill("Field observation");
+  await page.reload();
+  await toggleNote.click();
+  await expect(note).toHaveValue("Field observation");
+
+  const sheet = page.getByRole("tab", { selected: true });
+  await sheet.dblclick();
+  await sheet.getByRole("textbox").fill("Fieldwork");
+  await page.reload();
+  await expect(sheet).toHaveText("Fieldwork");
+
+  const callout = page.getByTitle("Double-click to edit callout");
+  await callout.dblclick();
+  await callout.getByRole("textbox").fill("Needs follow-up");
+  await page.reload();
+  await expect(callout).toContainText("Needs follow-up");
+  await expect(row).toContainText("Field report");
+});
+
 test("an unavailable rich editor still allows offline edits without discarding formatting", async ({ page, context }) => {
   const draft = createDocument();
   draft.sheets[0].rootTopic.title.content[0].content = [
@@ -53,10 +117,10 @@ test("an unavailable rich editor still allows offline edits without discarding f
   await expect.poll(() => navigations).toBe(2);
   const topic = page.getByRole("application").getByRole("treeitem").first();
   await expect(topic).toContainText("Keep draft");
+  const field = topic.getByRole("textbox", { name: "Plain text only" });
   await context.setOffline(true);
   try {
     await topic.dblclick();
-    const field = topic.getByRole("textbox", { name: "Plain text only" });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue("Keep draft");
     await field.fill("Canceled");
@@ -87,4 +151,9 @@ test("an unavailable rich editor still allows offline edits without discarding f
   } finally {
     await context.setOffline(false);
   }
+  await topic.dblclick();
+  await expect(field).toBeFocused();
+  await field.fill("Still typing before reload");
+  await page.reload();
+  await expect(topic).toContainText("Still typing before reload");
 });
