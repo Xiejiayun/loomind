@@ -1387,9 +1387,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       dispatch({ type: "topic/setTitle", sheetId: sheet.id, topicId, title }, { coalesceKey: `edit:${topicId}` });
       setEditingTopicId(null);
       setInitialEditChar(undefined);
-      if (shouldRestoreFocus) {
-        requestAnimationFrame(() => restoreTopicDomFocus(containerRef.current, topicId));
-      }
+      if (shouldRestoreFocus) restoreTopicDomFocus(containerRef.current, topicId);
     },
     [dispatch, sheet.id, setEditingTopicId, containerRef],
   );
@@ -1504,9 +1502,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     const focusId = editingTopicId ?? sceneRef.current.selectedTopicIds[0];
     setEditingTopicId(null);
     setInitialEditChar(undefined);
-    if (focusId) {
-      requestAnimationFrame(() => restoreTopicDomFocus(containerRef.current, focusId));
-    }
+    restoreTopicDomFocus(containerRef.current, focusId);
   }, [editingTopicId, setEditingTopicId, containerRef]);
 
   const handleToggleCollapse = useCallback(
