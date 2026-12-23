@@ -4,13 +4,23 @@ import { PendingInlineEdit } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import type { TopicEditorProps } from "./TopicEditor.js";
 
-export const PlainTopicEditor: React.FC<TopicEditorProps> = ({ initialDoc, initialChar, textColor, onCommit, onCancel }) => {
+export type PlainTopicEditorMode = "loading" | "editing" | "failed";
+
+interface PlainTopicEditorProps extends TopicEditorProps {
+  mode: PlainTopicEditorMode;
+  onInteract: () => void;
+}
+
+export const PlainTopicEditor: React.FC<PlainTopicEditorProps> = ({
+  initialDoc, initialChar, textColor, onCommit, onCancel, mode, onInteract,
+}) => {
   const { t } = useEditorI18n();
   const [original] = useState(initialDoc);
   const originalText = richTextToPlainText(original);
   const [dirty, setDirty] = useState(initialChar !== undefined && initialChar !== originalText);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const finished = useRef(false);
+  const keepField = mode === "loading" ? onInteract : undefined;
 
   useLayoutEffect(() => {
     const field = fieldRef.current;
@@ -33,13 +43,15 @@ export const PlainTopicEditor: React.FC<TopicEditorProps> = ({ initialDoc, initi
       onClick={event => event.stopPropagation()}
       onDoubleClick={event => event.stopPropagation()}
     >
-      <span
-        role="status"
-        title={t.errorBoundary.chunkLoadHint}
-        className="absolute bottom-full left-1/2 mb-4 -translate-x-1/2 whitespace-nowrap rounded-md border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] px-2 py-1 text-xs font-medium text-[var(--lm-text-primary)] shadow-sm"
-      >
-        {t.topic.plainTextOnly}
-      </span>
+      {mode !== "loading" && (
+        <span
+          role="status"
+          title={mode === "failed" ? t.errorBoundary.chunkLoadHint : undefined}
+          className="absolute bottom-full left-1/2 mb-4 -translate-x-1/2 whitespace-nowrap rounded-md border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] px-2 py-1 text-xs font-medium text-[var(--lm-text-primary)] shadow-sm"
+        >
+          {t.topic.plainTextOnly}
+        </span>
+      )}
       {dirty && <PendingInlineEdit />}
       <textarea
         ref={fieldRef}
@@ -49,7 +61,11 @@ export const PlainTopicEditor: React.FC<TopicEditorProps> = ({ initialDoc, initi
         rows={Math.min(4, original.content.length)}
         className="block w-full resize-none select-text bg-transparent p-0 outline-none"
         style={{ color: textColor, font: "inherit", textAlign: "inherit" }}
+        onPointerDown={keepField}
+        onCompositionStart={keepField}
+        onInput={keepField}
         onKeyDown={event => {
+          if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) keepField?.();
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key !== "Escape" && (event.key !== "Enter" || event.shiftKey)) return;
           event.preventDefault();

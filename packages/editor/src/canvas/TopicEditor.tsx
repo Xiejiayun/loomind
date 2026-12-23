@@ -25,7 +25,7 @@ export interface TopicEditorProps {
   onCancel: () => void;
 }
 
-export const TopicEditor: React.FC<TopicEditorProps> = ({
+export const TopicEditor: React.FC<TopicEditorProps & { onPrepared?: () => void }> = ({
   initialDoc,
   initialChar,
   fontSize,
@@ -33,6 +33,7 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
   textColor,
   onCommit,
   onCancel,
+  onPrepared,
 }) => {
   const committedRef = useRef(false);
   const [originalContent] = useState(() => richTextDocToTipTapJson(initialDoc));
@@ -73,11 +74,17 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
 
   useLayoutEffect(() => {
     if (!editor || editor.isDestroyed) return;
+    if (onPrepared) {
+      onPrepared();
+      return;
+    }
     // TipTap's deferred autofocus can expose a native caret at the start on
     // WebKit. Its selection command clamps this position to the last text block.
     editor.commands.setTextSelection(editor.state.doc.content.size);
     editor.view.focus();
-  }, [editor]);
+  }, [editor, onPrepared]);
+
+  if (onPrepared) return null;
 
   const finishCommit = () => {
     if (committedRef.current || !editor) return;
