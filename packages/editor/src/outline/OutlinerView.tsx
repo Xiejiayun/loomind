@@ -34,7 +34,7 @@ import {
   updateRichTextPlainText,
   type MindmapTopic,
 } from "@loomind/core";
-import { useMindmapStore } from "../context.js";
+import { PendingInlineEdit, useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { isImeComposingEvent } from "../chrome/input-guards.js";
 
@@ -1003,6 +1003,7 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
 
   return (
     <div ref={setCombinedRef} style={style}>
+      {((editing && draftText !== plainTitle) || (!readOnly && noteOpen && noteDraft !== canonicalNote)) && <PendingInlineEdit />}
       <div
         data-outline-topic-id={topicId}
         role="treeitem"

@@ -20,6 +20,7 @@ import {
   type RichTextDoc,
 } from "@loomind/core";
 import { MARKER_BY_ID, STICKER_BY_ID } from "../chrome/markers-catalog.js";
+import { PendingInlineEdit } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { buildTopicAriaLabel } from "./a11y.js";
 import { pickReadableTextColor, sanitizeSafeHref } from "./contrast.js";
@@ -64,7 +65,7 @@ const LazyTopicEditor: React.FC<TopicEditorProps & { fallback: React.ReactNode }
       });
     return () => { active = false; };
   }, [Editor]);
-  if (!Editor) return <>{fallback}</>;
+  if (!Editor) return <>{props.initialChar !== undefined && <PendingInlineEdit />}{fallback}</>;
   return <Editor {...props} />;
 };
 
@@ -373,6 +374,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
               }}
               title={readOnly ? undefined : t.topic.editCalloutTitle}
             >
+              {editingCallout && calloutDraft !== richTextToPlainText(topic.callout.title) && <PendingInlineEdit />}
               {editingCallout ? (
                 <input
                   value={calloutDraft}

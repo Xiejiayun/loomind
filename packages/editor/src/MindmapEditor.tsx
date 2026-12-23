@@ -50,7 +50,7 @@ import { SheetBar } from "./chrome/SheetBar.js";
 import { ShortcutsHelp } from "./chrome/ShortcutsHelp.js";
 import type { TopicInlineEditorModalState, TopicRichEditorDialogProps } from "./chrome/TopicRichEditorDialog.js";
 import { TopToolbar } from "./chrome/TopToolbar.js";
-import { MindmapStoreContext, useMindmapStore, useMindmapStoreApi } from "./context.js";
+import { InlineEditWarningContext, MindmapStoreContext, useMindmapStore, useMindmapStoreApi } from "./context.js";
 import { EditorErrorBoundary } from "./EditorErrorBoundary.js";
 import { useEditorI18n } from "./i18n.js";
 import { createRetryableLazy } from "./lazy-component.js";
@@ -144,6 +144,7 @@ export interface MindmapEditorProps {
   initialDoc?: MindmapDocument;
   adapter?: SyncAdapter;
   onDocumentChange?: (doc: MindmapDocument) => void;
+  warnOnUncommittedEdits?: boolean;
   accountControl?: React.ReactNode;
   chromeTheme?: "dark" | "light";
   sidebar?: React.ReactNode;
@@ -1486,6 +1487,7 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
   initialDoc,
   adapter,
   onDocumentChange,
+  warnOnUncommittedEdits = false,
   accountControl,
   chromeTheme,
   sidebar,
@@ -1565,7 +1567,7 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
     });
   }, [onSelectionChange]);
 
-  return (
+  const content = (
     <MindmapStoreContext.Provider value={storeRef.current}>
       {sidebar}
       <MindmapEditorInner
@@ -1600,5 +1602,10 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
         enableVideoPreview={enableVideoPreview}
       />
     </MindmapStoreContext.Provider>
+  );
+  return (
+    <InlineEditWarningContext.Provider value={warnOnUncommittedEdits && !readOnly}>
+      {content}
+    </InlineEditWarningContext.Provider>
   );
 };

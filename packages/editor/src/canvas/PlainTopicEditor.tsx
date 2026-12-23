@@ -1,11 +1,14 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { richTextToPlainText, updateRichTextPlainText } from "@loomind/core";
+import { PendingInlineEdit } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import type { TopicEditorProps } from "./TopicEditor.js";
 
 export const PlainTopicEditor: React.FC<TopicEditorProps> = ({ initialDoc, initialChar, textColor, onCommit, onCancel }) => {
   const { t } = useEditorI18n();
   const [original] = useState(initialDoc);
+  const originalText = richTextToPlainText(original);
+  const [dirty, setDirty] = useState(initialChar !== undefined && initialChar !== originalText);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const finished = useRef(false);
 
@@ -37,10 +40,12 @@ export const PlainTopicEditor: React.FC<TopicEditorProps> = ({ initialDoc, initi
       >
         {t.topic.plainTextOnly}
       </span>
+      {dirty && <PendingInlineEdit />}
       <textarea
         ref={fieldRef}
         aria-label={t.topic.plainTextOnly}
-        defaultValue={initialChar ?? richTextToPlainText(original)}
+        defaultValue={initialChar ?? originalText}
+        onChange={event => setDirty(event.currentTarget.value !== originalText)}
         rows={Math.min(4, original.content.length)}
         className="block w-full resize-none select-text bg-transparent p-0 outline-none"
         style={{ color: textColor, font: "inherit", textAlign: "inherit" }}
