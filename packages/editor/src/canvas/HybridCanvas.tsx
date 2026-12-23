@@ -320,6 +320,14 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   );
   const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
   const selectedSet = useMemo(() => new Set(selectedTopicIds), [selectedTopicIds]);
+  const pendingArrowFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const targetId = pendingArrowFocus.current;
+    if (!targetId) return;
+    pendingArrowFocus.current = null;
+    if (!editingTopicId && selectedTopicIds[0] === targetId) restoreTopicDomFocus(containerRef.current, targetId);
+  }, [containerRef, editingTopicId, selectedTopicIds]);
+
   const deletedSet = useMemo(() => new Set(doc.deletedIds), [doc.deletedIds]);
   const sceneRef = useRef({
     doc,
@@ -1211,6 +1219,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
         e.preventDefault();
         const nextId = findNextTopicByArrow(curSheet, curLayout, primaryId, e.key as ArrowDirection);
         if (nextId) {
+          pendingArrowFocus.current = nextId;
           selectTopics([nextId]);
           const nextNode = curLayout.nodes.get(nextId);
           if (nextNode) {
@@ -1223,12 +1232,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
               setCamera(nextCam);
             }
           }
-          requestAnimationFrame(() => {
-            const el = containerRef.current?.querySelector<HTMLElement>(
-              `[data-topic-id="${CSS.escape(nextId)}"]`,
-            );
-            el?.focus({ preventScroll: true });
-          });
         }
         return;
       }
