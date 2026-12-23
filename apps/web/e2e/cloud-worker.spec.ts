@@ -4,6 +4,39 @@ import { cloudBrowser, test } from "./cloud-worker.js";
 
 test.use(cloudBrowser);
 
+for (const [chunk, recovery] of [["index", "reload"], ["vendor-icons", "new tab"]] as const) {
+  test(`startup guidance survives a failed ${chunk} script and clears on ${recovery}`, async ({ cloud, context }) => {
+    const page = await cloud.openPage(context);
+    const target = `${cloud.origin}/sandbox?from=bookmark#section`;
+    const script = `${cloud.origin}/assets/${chunk}-*.js`;
+    let navigations = 0;
+    context.on("request", (request) => {
+      if (request.resourceType() === "document") navigations++;
+    });
+    await page.route(script, (route) => route.fulfill({ status: 503, contentType: "text/javascript", body: "" }));
+    const [failed] = await Promise.all([page.waitForResponse(script), page.goto(target)]);
+    expect(failed.status()).toBe(503);
+    const hint = page.getByRole("status").getByText(/check your connection and reload this page/i);
+    await expect(hint).toBeVisible();
+    await expect(hint).toContainText("same address in a new tab");
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("application")).toHaveCount(0);
+    expect(navigations).toBe(1);
+
+    await page.unroute(script);
+    const recovered = recovery === "reload" ? page : await cloud.openPage(context);
+    const [restored] = await Promise.all([
+      recovered.waitForResponse(script),
+      recovered === page ? page.reload() : recovered.goto(page.url()),
+    ]);
+    expect(restored.status()).toBe(200);
+    await expect(recovered.getByRole("application")).toBeVisible();
+    await expect(recovered.locator(".lm-startup")).toHaveCount(0);
+    await expect(recovered).toHaveURL(target);
+    expect(navigations).toBe(2);
+  });
+}
+
 test("a cold editor loads the built styles from the local Worker without a recovery reload", async ({ cloud, context }) => {
   const page = await cloud.openPage(context);
   const target = `${cloud.origin}/sandbox`;
