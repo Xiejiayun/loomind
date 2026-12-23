@@ -23,7 +23,7 @@ interface FindReplaceBarProps {
   onReplacementChange: (r: string) => void;
   onToggleCaseSensitive: () => void;
   onToggleShowReplace: () => void;
-  onActiveIndexChange: (idx: number) => void;
+  onActiveTopicChange: (topicId: string | null) => void;
   onFocusTopic: (topicId: string) => void;
   onClose: () => void;
 }
@@ -42,7 +42,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   onReplacementChange,
   onToggleCaseSensitive,
   onToggleShowReplace,
-  onActiveIndexChange,
+  onActiveTopicChange,
   onFocusTopic,
   onClose,
 }) => {
@@ -90,26 +90,21 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
 
   const stepMatch = (delta: 1 | -1) => {
     if (matches.length === 0) return;
-    const nextIdx = (activeIndex + delta + matches.length) % matches.length;
-    onActiveIndexChange(nextIdx);
-    revealMatch(matches[nextIdx]);
+    const next = matches[(activeIndex + delta + matches.length) % matches.length];
+    onActiveTopicChange(next.topicId);
+    revealMatch(next);
   };
 
   const handleReplaceCurrent = () => {
     if (readOnly || matches.length === 0 || !query) return;
-    const safeIdx = Math.min(activeIndex, matches.length - 1);
-    const match = matches[safeIdx];
+    const match = matches[activeIndex];
     const topic = collectAllTopics(sheet).get(match.topicId);
     if (!topic) return;
     const { commands } = buildReplaceCommandsForTopic(sheet.id, topic, query, replacement, { caseSensitive });
+    if (commands.length === 0) return;
     const replaceKey = `replace:${topic.id}:${Date.now()}`;
-    if (commands.length > 0) {
-      dispatch({ type: "batch", sheetId: sheet.id, commands }, { coalesceKey: replaceKey });
-    }
-    if (matches.length > 1) {
-      const next = matches[(safeIdx + 1) % matches.length];
-      revealMatch(next);
-    }
+    const rejected = dispatch({ type: "batch", sheetId: sheet.id, commands }, { coalesceKey: replaceKey });
+    if (!rejected && matches.length > 1) stepMatch(1);
   };
 
   const handleReplaceAll = () => {
@@ -132,7 +127,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   const iconBtnCls =
     "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-30";
 
-  const displayIdx = matches.length > 0 ? Math.min(activeIndex, matches.length - 1) + 1 : 0;
+  const displayIdx = matches.length > 0 ? activeIndex + 1 : 0;
 
   return (
     <div
@@ -165,7 +160,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
             value={query}
             onChange={(e) => {
               onQueryChange(e.target.value);
-              onActiveIndexChange(0);
+              onActiveTopicChange(null);
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
