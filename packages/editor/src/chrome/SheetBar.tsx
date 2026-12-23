@@ -28,6 +28,28 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
   const [renameText, setRenameText] = useState("");
   const renameComposingRef = useRef(false);
   const renameSettledRef = useRef(false);
+  const activeTabRef = useRef<HTMLDivElement>(null);
+
+  React.useLayoutEffect(() => {
+    const tab = activeTabRef.current;
+    const strip = tab?.parentElement;
+    if (!tab || !strip) return;
+    const reveal = () => {
+      const bounds = strip.getBoundingClientRect();
+      const selected = tab.getBoundingClientRect();
+      if (selected.left < bounds.left || selected.width > bounds.width) {
+        strip.scrollLeft += Math.floor(selected.left - bounds.left);
+      } else if (selected.right > bounds.right) {
+        strip.scrollLeft += Math.ceil(selected.right - bounds.right);
+      }
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [doc.activeSheetId, doc.sheets.length, zenMode]);
 
   if (zenMode) return null;
 
@@ -92,6 +114,7 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
           return (
             <div
               key={s.id}
+              ref={active ? activeTabRef : undefined}
               role="tab"
               aria-selected={active}
               tabIndex={active ? 0 : -1}
