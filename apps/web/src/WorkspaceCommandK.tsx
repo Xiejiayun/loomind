@@ -42,7 +42,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
   const knowledgeHits = knowledge.entries;
   const boxRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -83,7 +83,9 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
       setActiveIndex(0);
       return;
     }
-    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener = document.activeElement;
+    const dialog = boxRef.current;
+    inputRef.current?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || isImeComposingEvent(e)) return;
       if (e.key === "Escape") {
@@ -94,8 +96,10 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
-      const target = returnFocusRef.current;
-      if (target?.isConnected) target.focus({ preventScroll: true });
+      const focused = document.activeElement;
+      if (opener instanceof HTMLElement && opener.isConnected && (focused === document.body || dialog?.contains(focused))) {
+        opener.focus({ preventScroll: true });
+      }
     };
   }, [open]);
 
@@ -196,7 +200,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
       <div className="lm-cmdk-input-row">
         <Search size={15}/>
         <input
-          autoFocus
+          ref={inputRef}
           role="combobox"
           aria-expanded="true"
           aria-controls="lm-cmdk-listbox"

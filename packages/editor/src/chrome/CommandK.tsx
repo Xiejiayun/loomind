@@ -105,15 +105,19 @@ const CommandKDialog: React.FC<CommandKProps> = ({
   const { locale, t } = useEditorI18n();
   const [search, setSearch] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const skipFocusRestoreRef = useRef(false);
 
   useEffect(() => {
     skipFocusRestoreRef.current = false;
-    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener = document.activeElement;
+    const dialog = dialogRef.current;
+    inputRef.current?.focus({ preventScroll: true });
     return () => {
-      if (!skipFocusRestoreRef.current && returnFocusRef.current?.isConnected) {
-        returnFocusRef.current.focus({ preventScroll: true });
+      if (skipFocusRestoreRef.current || !(opener instanceof HTMLElement) || !opener.isConnected) return;
+      const focused = document.activeElement;
+      if (focused === document.body || dialog?.contains(focused)) {
+        opener.focus({ preventScroll: true });
       }
     };
   }, []);
@@ -211,11 +215,19 @@ const CommandKDialog: React.FC<CommandKProps> = ({
           }
         }}
       >
-        <Command label={t.cmdk.ariaLabel}>
+        <Command
+          label={t.cmdk.ariaLabel}
+          onKeyDown={(event) => {
+            if (!event.ctrlKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+            if (event.defaultPrevented || isImeComposingEvent(event)) return;
+            event.preventDefault();
+            onOpenChange(false);
+          }}
+        >
           <div className="flex items-center border-b border-[var(--lm-border-subtle)] px-3.5">
             <Search className="mr-2.5 h-4 w-4 shrink-0 text-[var(--lm-text-muted)]" />
             <Command.Input
-              autoFocus
+              ref={inputRef}
               value={search}
               onValueChange={setSearch}
               placeholder={t.cmdk.placeholder}
