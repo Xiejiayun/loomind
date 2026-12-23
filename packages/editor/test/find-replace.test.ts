@@ -85,6 +85,40 @@ describe("find-and-replace engine", () => {
     ]);
   });
 
+  it("inherits each match's starting marks across empty runs and adjacent Unicode matches", () => {
+    const rich: RichTextDoc = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [
+          { type: "text", text: "pre" },
+          { type: "text", text: "", marks: [{ type: "strike" }] },
+          { type: "text", text: "🌿", marks: [{ type: "highlight", attrs: { backgroundColor: "#FEF08AFF" } }] },
+          { type: "text", text: "a", marks: [{ type: "code" }] },
+          { type: "text", text: "b🌿AB", marks: [{ type: "italic" }] },
+          { type: "text", text: "post" },
+        ] },
+        { type: "paragraph" },
+        { type: "paragraph", content: [{ type: "text", text: "🌿ab🌿ab" }] },
+      ],
+    };
+    const result = replaceInRichText(rich, "🌿ab", "$&");
+    expect(result.count).toBe(4);
+    const first = result.doc.content[0].content!;
+    expect(first).toEqual([
+      { type: "text", text: "pre" },
+      { type: "text", text: "$&", marks: [{ type: "highlight", attrs: { backgroundColor: "#FEF08AFF" } }] },
+      { type: "text", text: "$&", marks: [{ type: "italic" }] },
+      { type: "text", text: "post" },
+    ]);
+    expect(first[1].marks![0].attrs).not.toBe(rich.content[0].content![2].marks![0].attrs);
+    expect(result.doc.content[1]).toBe(rich.content[1]);
+    expect(result.doc.content[2].content).toEqual([{ type: "text", text: "$&$&" }]);
+    expect(replaceInRichText(rich, "missing", "").doc).toBe(rich);
+    const removed = replaceInRichText(rich, "🌿ab", "");
+    expect(removed.doc.content[0].content).toEqual([{ type: "text", text: "prepost" }]);
+    expect(removed.doc.content[2]).toEqual({ type: "paragraph" });
+  });
+
   it("builds undoable replace commands that keep the document schema-valid", () => {
     const root = createTopic("root", "V1 Roadmap", {
       children: [
