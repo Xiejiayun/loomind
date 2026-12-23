@@ -52,6 +52,7 @@ import { duplicateMindmap } from "./collab-api.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { getWebMessages, useI18n } from "./i18n.js";
+import { isImeComposingEvent } from "./input-guards.js";
 import { NotificationInbox } from "./NotificationInbox.js";
 import { WorkspaceAccountMenu, type AccountDialog } from "./WorkspaceAccountMenu.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
@@ -378,7 +379,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   // Global shortcuts: [ toggles sidebar, Cmd/Ctrl+K opens Workspace CommandK when outside editor
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (document.querySelector("dialog[open]")) return;
+      if (event.defaultPrevented || isImeComposingEvent(event) || document.querySelector("dialog[open]")) return;
       const inInput = event.target instanceof HTMLElement &&
         (event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName));
 
@@ -781,7 +782,9 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
 
   return <div className={`lm-app-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
     <aside id="lm-workspace-sidebar" className={`lm-sidebar ${mobileOpen ? "is-open" : ""}`} aria-label={t.workspace.sidebarAria}
-      onKeyDown={(event) => { if (mobileOpen && event.key === "Escape") setMobileOpen(false); }}>
+      onKeyDown={(event) => {
+        if (mobileOpen && event.key === "Escape" && !event.defaultPrevented && !isImeComposingEvent(event.nativeEvent)) setMobileOpen(false);
+      }}>
       <div className="lm-sidebar-head">
         <Brand to="/app" compact onClick={() => setMobileOpen(false)}/>
         <button type="button" className="lm-icon-button-sm lm-sidebar-collapse-btn" title={t.workspace.toggleSidebarTitle} aria-label={t.workspace.toggleSidebarAria} onClick={() => setSidebarCollapsed(true)}><PanelLeft size={15}/></button>
@@ -1256,6 +1259,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
+              if (e.defaultPrevented || isImeComposingEvent(e.nativeEvent)) return;
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
                 e.currentTarget.form?.requestSubmit();
