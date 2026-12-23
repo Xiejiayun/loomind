@@ -96,6 +96,37 @@ test("sandbox reload commits the focused outline, sheet and callout fields", asy
   await expect(row).toContainText("Field report");
 });
 
+for (const action of ["reload", "leave"]) {
+  test(`canceling a pending editor preload lets the browser ${action} without a recovery reload`, async ({ page }) => {
+    await useLocalFixtures(page);
+    const documents: string[] = [];
+    page.on("request", request => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        documents.push(new URL(request.url()).pathname);
+      }
+    });
+    const release = Promise.withResolvers<void>();
+    const chunk = "**/assets/TopicEditor-*.js";
+    await page.route(chunk, async route => {
+      await release.promise;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      const preload = page.waitForRequest(chunk);
+      await page.goto("/sandbox", { waitUntil: "domcontentloaded" });
+      await preload;
+      if (action === "reload") await page.reload();
+      else await page.goto("/");
+    } finally {
+      release.resolve();
+    }
+    const destination = action === "reload" ? "/sandbox" : "/";
+    await expect(page).toHaveURL(destination);
+    expect(documents).toEqual(["/sandbox", destination]);
+    expect(await page.evaluate(() => sessionStorage.getItem("loomind:chunk-reload-at"))).toBeNull();
+  });
+}
+
 test("an unavailable rich editor still allows offline edits without discarding formatting", async ({ page, context }) => {
   const draft = createDocument();
   draft.sheets[0].rootTopic.title.content[0].content = [

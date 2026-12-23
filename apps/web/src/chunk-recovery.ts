@@ -2,6 +2,8 @@ import { lazy, type ComponentType } from "react";
 
 const RELOAD_STAMP_KEY = "loomind:chunk-reload-at";
 const RELOAD_COOLDOWN_MS = 15_000;
+const NAVIGATION_GRACE_MS = 1_000;
+let leavingAt: number | null = null;
 
 const DYNAMIC_IMPORT_ERROR_PATTERNS = [
   /Failed to fetch dynamically imported module/i,
@@ -39,11 +41,12 @@ export interface ChunkReloadDeps {
  * (typically after a new production deployment replaces hashed `/assets/*.js` chunks
  * while an older browser tab is still open).
  *
- * Returns `false` while offline, during the cooldown, or when a guarded reload is unavailable.
+ * Returns `false` while offline, leaving the page, cooling down or unable to guard a reload.
  */
 export function attemptChunkReload(deps: ChunkReloadDeps = {}): boolean {
   if (globalThis.navigator?.onLine === false) return false;
-  const now = deps.now ? deps.now() : Date.now();
+  const now = deps.now?.() ?? Date.now();
+  if (leavingAt !== null && now >= leavingAt && now - leavingAt < NAVIGATION_GRACE_MS) return false;
   const storage =
     deps.storage !== undefined
       ? deps.storage
@@ -125,6 +128,8 @@ export function installChunkRecoveryListener(
 ): () => void {
   if (!target) return () => {};
 
+  const onBeforeUnload = () => { leavingAt = deps.now?.() ?? Date.now(); };
+  const onPageShow = () => { leavingAt = null; };
   const onPreloadError = (event: Event) => {
     const preloadEvent = event as VitePreloadErrorEvent;
     const payload = preloadEvent.payload;
@@ -138,8 +143,13 @@ export function installChunkRecoveryListener(
     attemptChunkReload(deps);
   };
 
+  target.addEventListener("beforeunload", onBeforeUnload, { passive: true });
+  target.addEventListener("pageshow", onPageShow);
   target.addEventListener("vite:preloadError", onPreloadError);
   return () => {
+    target.removeEventListener("beforeunload", onBeforeUnload);
+    target.removeEventListener("pageshow", onPageShow);
     target.removeEventListener("vite:preloadError", onPreloadError);
+    leavingAt = null;
   };
 }
