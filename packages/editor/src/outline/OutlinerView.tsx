@@ -1012,8 +1012,10 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
         style={{ paddingLeft: row.depth * indentStep + (isSidebar ? 4 : 6) }}
         onClick={() => onSelect(topicId)}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          if (editing) return;
+          if (editing || isImeComposingEvent(e)) return;
+          const deletion = e.key === "Delete" || e.key === "Backspace";
+          if (deletion) e.preventDefault();
+          if (e.target !== e.currentTarget) return;
           if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowUp") {
             e.preventDefault();
             onNavigateFocus(topicId, -1);
@@ -1037,8 +1039,7 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
           } else if (e.key === "Enter") {
             e.preventDefault();
             onKeyAction(topicId, isNonSiblingRoot, "sibling");
-          } else if ((e.key === "Delete" || e.key === "Backspace") && !isRoot && !row.isSummaryRoot) {
-            e.preventDefault();
+          } else if (deletion && !isRoot && !row.isSummaryRoot) {
             onKeyAction(topicId, isNonSiblingRoot, "delete");
           }
         }}
@@ -1076,7 +1077,7 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
           <span
             {...attributes}
             {...listeners}
-            className={`cursor-grab opacity-0 transition group-hover:opacity-75 hover:!opacity-100 ${
+            className={`cursor-grab opacity-0 transition group-hover:opacity-75 hover:!opacity-100 focus-visible:opacity-100 ${
               isDark ? "text-[#9ca3b0]" : "text-slate-400"
             }`}
           >
@@ -1261,7 +1262,7 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
               onToggleNote(topicId);
             }}
             title={toggleNoteTitle}
-            className={`shrink-0 rounded p-1 transition ${
+            className={`shrink-0 rounded p-1 transition focus-visible:opacity-100 ${
               hasNote || noteOpen
                 ? isDark
                   ? "text-indigo-300 opacity-90 hover:bg-white/[0.08]"
@@ -1284,7 +1285,7 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
               e.stopPropagation();
               onAddChild(topicId);
             }}
-            className={`shrink-0 rounded p-1 opacity-0 transition group-hover:opacity-100 ${
+            className={`shrink-0 rounded p-1 opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 ${
               selected ? "max-md:opacity-100" : ""
             } ${
               isDark
