@@ -59,6 +59,21 @@ export interface MindmapStoreState {
   getActiveSheet: () => MindmapSheet;
 }
 
+function activeSheet(doc: MindmapDocument) {
+  return doc.sheets.find((sheet) => sheet.id === doc.activeSheetId) ?? doc.sheets[0];
+}
+
+function initialSheetState(doc: MindmapDocument) {
+  const sheet = activeSheet(doc);
+  return {
+    selectedTopicIds: sheet ? [sheet.rootTopic.id] : [],
+    selectedRelationshipId: null,
+    selectedBoundaryId: null,
+    editingTopicId: null,
+    drillRootId: null,
+  };
+}
+
 export function createMindmapStore(
   initialDocOrAdapter: MindmapDocument | SyncAdapter,
 ): StoreApi<MindmapStoreState> {
@@ -68,16 +83,11 @@ export function createMindmapStore(
       : new LocalImmerSyncAdapter(initialDocOrAdapter);
 
   const initialDoc = adapter.getDocument();
-  const initialSheet = initialDoc.sheets.find((s) => s.id === initialDoc.activeSheetId) ?? initialDoc.sheets[0];
 
   const store = createStore<MindmapStoreState>((set, get) => ({
     doc: initialDoc,
     dirtyTopicIds: new Set<string>(),
-    selectedTopicIds: initialSheet ? [initialSheet.rootTopic.id] : [],
-    selectedRelationshipId: null,
-    selectedBoundaryId: null,
-    editingTopicId: null,
-    drillRootId: null,
+    ...initialSheetState(initialDoc),
     camera: { x: 0, y: 0, scale: 1 },
     viewMode: "canvas",
     zenMode: false,
@@ -111,15 +121,10 @@ export function createMindmapStore(
     reportRejection: (rejection) => set({ lastRejection: { ...rejection, id: Date.now() } }),
     clearRejection: () => set({ lastRejection: null }),
     replaceDocument: (doc) => {
+      const previousSheetId = get().doc.activeSheetId;
       adapter.replaceDocument(doc);
-      const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
-      set({
-        selectedTopicIds: [sheet.rootTopic.id],
-        selectedRelationshipId: null,
-        selectedBoundaryId: null,
-        editingTopicId: null,
-        drillRootId: null,
-      });
+      const current = get().doc;
+      if (current.activeSheetId === previousSheetId) set(initialSheetState(current));
     },
     undo: () => adapter.undo(),
     redo: () => adapter.redo(),
@@ -138,16 +143,15 @@ export function createMindmapStore(
     setFormatPanelOpen: (formatPanelOpen) => set({ formatPanelOpen }),
     setMinimapOpen: (minimapOpen) => set({ minimapOpen }),
     setStyleClipboard: (styleClipboard) => set({ styleClipboard }),
-    getActiveSheet: () => {
-      const { doc } = get();
-      return doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
-    },
+    getActiveSheet: () => activeSheet(get().doc),
   }));
 
   adapter.subscribe((doc, dirtyTopicIds) => {
+    const changedSheet = store.getState().doc.activeSheetId !== doc.activeSheetId;
     store.setState({
       doc,
       dirtyTopicIds,
+      ...(changedSheet ? initialSheetState(doc) : {}),
       canUndo: adapter.canUndo(),
       canRedo: adapter.canRedo(),
     });
