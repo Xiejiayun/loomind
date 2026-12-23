@@ -176,7 +176,9 @@ const CommandKDialog: React.FC<CommandKProps> = ({
     }
     onOpenChange(false);
     requestAnimationFrame(() => {
-      const el = viewportRef?.current?.querySelector<HTMLElement>(`[data-topic-id="${CSS.escape(topicId)}"]`);
+      const focused = document.activeElement;
+      if (focused && focused !== document.body && focused !== document.documentElement) return;
+      const el = viewportRef?.current?.querySelector<HTMLElement>(`[data-topic-id="${CSS.escape(topicId)}"][aria-selected="true"]`);
       el?.focus({ preventScroll: true });
     });
   };
