@@ -456,6 +456,11 @@ function EditableEditor({
           throw new Error(getWebMessages().editorWorkspace.liveUnavailable);
         }),
     });
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+      void current.flush();
+    };
     const current: DraftWorkspace = new DraftWorkspace(
       owner,
       map.id,
@@ -479,10 +484,15 @@ function EditableEditor({
           },
       workspaceIdRef.current,
       map.access,
+      (pending) => {
+        if (pending) window.addEventListener("beforeunload", warnBeforeUnload);
+        else window.removeEventListener("beforeunload", warnBeforeUnload);
+      },
     );
     liveRef.current = live;
     workspace.current = current;
     const stopActive = () => {
+      window.removeEventListener("beforeunload", warnBeforeUnload);
       attachCollabSession(null);
       savedDocumentRevision.clear();
       live?.close();
@@ -506,13 +516,18 @@ function EditableEditor({
         }
       });
     const flush = () => void current.flush();
+    const flushWhenHidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
     const syncOnline = () => void current.sync();
+    document.addEventListener("visibilitychange", flushWhenHidden);
     window.addEventListener("pagehide", flush);
     window.addEventListener("online", syncOnline);
     return () => {
       active = false;
       if (cleanupRef && cleanupRef.current === stopActive) cleanupRef.current = null;
       stopActive();
+      document.removeEventListener("visibilitychange", flushWhenHidden);
       window.removeEventListener("pagehide", flush);
       window.removeEventListener("online", syncOnline);
     };
