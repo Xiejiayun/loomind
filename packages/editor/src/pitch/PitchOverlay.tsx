@@ -3,7 +3,6 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import {
   DndContext,
-  KeyboardSensor,
   PointerSensor,
   closestCenter,
   useSensor,
@@ -13,7 +12,6 @@ import {
 import {
   SortableContext,
   arrayMove,
-  sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
@@ -123,6 +121,7 @@ import {
   type ImagePickerTrigger,
 } from "./SlideRenderer.js";
 import { SlideStage, SlideThumbnail } from "./SlideStage.js";
+import { useSlideRailKeyboardSensor } from "./slide-rail-keyboard.js";
 import { StoryboardPanel } from "./StoryboardPanel.js";
 import { ChartDataNotes } from "./ChartDataNotes.js";
 import { LivingMap, PresentationPanel } from "./LivingMap.js";
@@ -463,7 +462,7 @@ export const SortableThumbItem: React.FC<SortableThumbItemProps> = React.memo(({
   onToggleHiddenSlide,
   onDeleteSlide,
 }) => {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
     id: `slide:${index}`,
     disabled: readOnly,
   });
@@ -490,6 +489,7 @@ export const SortableThumbItem: React.FC<SortableThumbItemProps> = React.memo(({
         <div className="flex items-center gap-1">
           {!readOnly && (
             <button
+              ref={setActivatorNodeRef}
               type="button"
               {...attributes}
               {...listeners}
@@ -1550,21 +1550,27 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     ],
   );
 
+  const thumbsReadOnly = readOnly || deckStreaming || Boolean(pendingSlideProposal);
+  const keyboardDrag = useSlideRailKeyboardSensor(railOpen && mode === "studio" && !thumbsReadOnly);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    keyboardDrag.sensor,
   );
 
   const handleThumbDragEnd = (event: DragEndEvent) => {
-    if (readOnly || deckStreaming) return;
-    const { active, over } = event;
+    if (thumbsReadOnly) return;
+    const { active } = event;
+    const over = keyboardDrag.dropTarget(event.over);
     if (!over || active.id === over.id) return;
     if (dragDeckRef.current !== resolvedDeck) { rejectStaleEdit(); return; }
     const oldIndex = slides.findIndex((_, index) => `slide:${index}` === active.id);
     const newIndex = slides.findIndex((_, index) => `slide:${index}` === over.id);
     if (oldIndex < 0 || newIndex < 0) return;
     const reordered = arrayMove(slides, oldIndex, newIndex);
-    if (persistDeck({ ...resolvedDeck, slides: reordered })) setSlideIdx(newIndex);
+    if (persistDeck({ ...resolvedDeck, slides: reordered })) {
+      setSlideIdx(newIndex);
+      keyboardDrag.focusDropTarget();
+    }
   };
 
   const buildCombinedContextNotes = (): string | undefined => {
@@ -3383,6 +3389,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               <div className="flex-1 space-y-2 overflow-y-auto overflow-x-hidden p-2.5">
                 <DndContext
                   sensors={sensors}
+                  accessibility={{ announcements: keyboardDrag.announcements, restoreFocus: false }}
                   collisionDetection={closestCenter}
                   onDragEnd={handleThumbDragEnd}
                   onDragStart={() => { dragDeckRef.current = resolvedDeck; }}
@@ -3403,7 +3410,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         selected={idx === safeSlideIdx}
                         staleStatus={staleness[idx] ?? "fresh"}
                         locale={locale}
-                        readOnly={readOnly || deckStreaming || Boolean(pendingSlideProposal)}
+                        readOnly={thumbsReadOnly}
                         isDark={isDark}
                         staleLabels={thumbStaleLabels}
                         actionLabels={thumbActionLabels}
