@@ -1,4 +1,6 @@
 import {
+  collectAllTopics,
+  generateId,
   richTextToPlainText,
   type MindmapCommand,
   type MindmapSheet,
@@ -6,6 +8,7 @@ import {
   type RichTextDoc,
   type RichTextNode,
   type RichTextParagraph,
+  type SyncAdapter,
 } from "@loomind/core";
 
 export interface SearchOptions {
@@ -251,4 +254,30 @@ export function buildReplaceCommandsForTopic(
   }
 
   return { commands, count };
+}
+
+const MAX_RETAINED_TOPIC_REFERENCES = 2_000_000;
+
+export function replaceAllInSheet(
+  sheet: MindmapSheet,
+  matches: readonly TopicSearchMatch[],
+  query: string,
+  replacement: string,
+  options: SearchOptions,
+  dispatch: SyncAdapter["applyCommand"],
+): void {
+  const topics = collectAllTopics(sheet);
+  const batchLimit = Math.max(1, Math.floor(MAX_RETAINED_TOPIC_REFERENCES / topics.size));
+  const history = { coalesceKey: generateId("replace-all"), coalesceWindowMs: null };
+  let commands: MindmapCommand[] = [];
+  for (const match of matches) {
+    const topic = topics.get(match.topicId);
+    if (!topic) continue;
+    commands.push(...buildReplaceCommandsForTopic(sheet.id, topic, query, replacement, options).commands);
+    if (commands.length >= batchLimit) {
+      if (dispatch({ type: "batch", sheetId: sheet.id, commands }, history)) return;
+      commands = [];
+    }
+  }
+  if (commands.length) dispatch({ type: "batch", sheetId: sheet.id, commands }, history);
 }
