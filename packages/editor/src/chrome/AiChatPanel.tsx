@@ -974,6 +974,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
   const { locale, t } = useEditorI18n();
 
   const skipInitialHistoryLoad = Boolean(queuedRequest?.type === "prompt" && queuedRequest.payload?.skipInitialHistoryLoad);
+  const skipInitialHistoryLoadRef = useRef(skipInitialHistoryLoad);
+  skipInitialHistoryLoadRef.current = skipInitialHistoryLoad;
   const [messages, setMessages] = useState<AiChatMessage[]>(() => chatPersistence?.loadCached?.() ?? []);
   const [historyLoading, setHistoryLoading] = useState(
     Boolean(chatPersistence?.loadRemote) && !skipInitialHistoryLoad,
@@ -1102,6 +1104,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
 
   // Load persisted messages (local cache immediately, then remote cloud sync)
   useEffect(() => {
+    setHistoryLoading(Boolean(chatPersistence?.loadRemote) && !skipInitialHistoryLoadRef.current);
     if (!chatPersistence) return;
     let active = true;
     const cached = chatPersistence.loadCached?.() ?? [];
@@ -1112,11 +1115,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
       });
     }
     if (chatPersistence.loadRemote) {
-      if (skipInitialHistoryLoad) {
-        setHistoryLoading(false);
-      } else {
-        setHistoryLoading(true);
-      }
       void chatPersistence.loadRemote().then((remote) => {
         if (!active || !remote) return;
         updateMessages((prev) => {
@@ -1132,7 +1130,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
         .finally(() => { if (active) setHistoryLoading(false); });
     }
     return () => { active = false; };
-  }, [chatPersistence, skipInitialHistoryLoad, updateMessages]);
+  }, [chatPersistence, updateMessages]);
 
   useEffect(() => {
     const restored = messages.flatMap((message) => message.pending ? [] : message.proposals ?? []);

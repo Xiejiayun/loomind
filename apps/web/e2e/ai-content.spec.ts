@@ -26,6 +26,40 @@ function waitForChatWrite(page: Page) {
     /^\/api\/mindmaps\/[^/]+\/ai-chat$/.test(new URL(response.url()).pathname));
 }
 
+test("a fresh AI map skips history reads until the chat panel is reopened", async ({ page }) => {
+  const methods: string[] = [];
+  const history: unknown[] = [];
+  await page.route("**/api/mindmaps/*/ai-chat", route => {
+    const request = route.request();
+    methods.push(request.method());
+    if (request.method() === "POST") history.push(...request.postDataJSON().messages);
+    return route.fulfill({ json: { messages: history } });
+  });
+  await page.route("**/api/ai/stream", route => route.fulfill({ contentType: "text/event-stream", body:
+    'event: done\ndata: {"summary":"Fixture reply","appliedCount":0}\n\n' }));
+
+  await page.goto("/app");
+  await page.locator("#lm-home-prompt").fill("Research plan");
+  const initialWrite = waitForChatWrite(page);
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  expect((await initialWrite).request().postDataJSON().messages[0]).toMatchObject({ role: "user", content: "Research plan" });
+
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  await chat.getByRole("textbox").fill("Compare the options");
+  const nextWrite = waitForChatWrite(page);
+  await chat.getByRole("button", { name: "Send", exact: true }).click();
+  expect((await nextWrite).request().postDataJSON().messages[0]).toMatchObject({ role: "user", content: "Compare the options" });
+  expect(methods).toEqual(["POST", "POST"]);
+
+  await page.keyboard.press("Control+j");
+  await expect(chat).toBeHidden();
+  const refresh = page.waitForResponse(response => response.request().method() === "GET" && response.url().endsWith("/ai-chat"));
+  await page.keyboard.press("Control+j");
+  expect((await refresh).ok()).toBe(true);
+  await expect(chat.getByText("Compare the options", { exact: true })).toBeVisible();
+  expect(methods).toEqual(["POST", "POST", "GET"]);
+});
+
 for (const code of ["UPSTREAM_TIMEOUT", "INVALID_OUTPUT"]) {
   test(`refreshes the refunded allowance after ${code}`, async ({ page }) => {
     let configRequests = 0;
