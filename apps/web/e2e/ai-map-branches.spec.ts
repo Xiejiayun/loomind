@@ -93,6 +93,56 @@ test("edits a saved single-topic map in place even without any conversation hist
   expect(document.sheets[0].rootTopic).toEqual(createTopic(root.id, "Research", { note: root.note }));
 });
 
+test("pending chat history blocks regeneration without reporting lost sources or consuming the prompt", async ({ cloud, context }) => {
+  const page = await cloud.openPage(context, "map-author");
+  const mapId = randomUUID();
+  const api = `${cloud.origin}/api/mindmaps/${mapId}`;
+  const headers = { "X-Loomind-Owner": "map-author", Origin: cloud.origin, "If-Match": '"0"' };
+  const document = createDocument([createSheet("sheet", "Study", createTopic("root", "Original"))]);
+  expect((await page.request.put(api, { data: document, headers })).ok()).toBe(true);
+  const history = Promise.withResolvers<void>();
+  const loading = page.waitForRequest(api + "/ai-chat");
+  await page.route(api + "/ai-chat", async route => {
+    if (route.request().method() === "GET") await history.promise;
+    await route.continue();
+  });
+  const requests: unknown[] = [];
+  await page.route("**/api/ai/stream", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ contentType: "text/event-stream", body:
+      'event: map_patch\ndata: {"partial":{"root":{"title":"Revised"}}}\n\n' +
+      'event: done\ndata: {"summary":"Regeneration finished","appliedCount":1}\n\n' });
+  });
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  const regenerate = chat.getByRole("button", { name: "Regenerate entire map…" });
+  const input = chat.getByRole("textbox");
+  const prompt = "Draw this map again";
+  const missing = chat.getByRole("alert").filter({ hasText: "The selected originals could not be restored" });
+  try {
+    await page.goto(`${cloud.origin}/app/mindmaps/${mapId}`);
+    await expect(page.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
+    if (!await chat.isVisible()) await page.getByTitle("Toggle AI Chat Panel (⌘J)").click();
+    await loading;
+    await input.fill(prompt);
+    await expect(chat.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+    await input.press("Enter");
+    await expect(regenerate).toBeDisabled();
+    await expect(missing).toHaveCount(0);
+    await expect(input).toHaveValue(prompt);
+    expect(requests).toEqual([]);
+  } finally {
+    history.resolve();
+  }
+  await expect(regenerate).toBeEnabled();
+  await expect(missing).toHaveCount(0);
+  await expect(input).toHaveValue(prompt);
+  await regenerate.click();
+  await page.getByRole("dialog", { name: "Regenerate entire map" }).getByRole("button", { name: "Regenerate", exact: true }).click();
+  await expect(chat.getByText("Regeneration finished", { exact: true }).first()).toBeVisible();
+  expect(requests).toMatchObject([{ intent: "generate_map", prompt }]);
+  await expect(page.getByRole("application").getByRole("treeitem", { name: /^Revised,/ })).toBeVisible();
+});
+
 for (const [mode, description] of Object.entries(cases)) test(description, async ({ cloud, context, browser }) => {
   test.setTimeout(60_000);
   const recover = mode !== "regenerate";
