@@ -585,6 +585,40 @@ describe("Production Team Collaboration Worker APIs (D1 end-to-end)", () => {
     expect(mentionCount).toBe(0);
   });
 
+  it("marks all conversations read across maps without consuming invitations, including on repeat", async () => {
+    const author = "inbox-author";
+    const reader = "inbox-reader";
+    const email = `${reader}@example.test`;
+    const authorCookie = await signCookie(author);
+    const readerCookie = await signCookie(reader);
+    for (const body of [`Please check @${email}`, "Second discussion"]) {
+      const { mapId, sheetId, rootId } = await createMap(author, authorCookie, body);
+      await env.DB.prepare("INSERT INTO mindmap_members (mindmap_id, subject, role, email) VALUES (?, ?, 'viewer', ?)")
+        .bind(mapId, reader, email).run();
+      expect((await api(`mindmaps/${mapId}/comments`, "POST", authorCookie, {
+        sheetId, topicId: rootId, body,
+      }, { [OWNER_HEADER]: author })).status).toBe(201);
+    }
+    const pending = await createMap(author, authorCookie, "Awaiting a decision");
+    expect((await api("shares/direct", "POST", authorCookie, {
+      type: "mindmap", resourceId: pending.mapId, email, role: "viewer",
+    })).status).toBe(201);
+    const unread = async () => (await api("notifications?unreadOnly=1", "GET", readerCookie)).json();
+    expect(await unread()).toMatchObject({ unreadMentions: 1, unreadReviews: 1, pendingInvites: 1, unreadCount: 3 });
+
+    const markAll = async () => {
+      const response = await api("notifications/read", "POST", readerCookie, { all: true });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ read: true, updatedMaps: 2 });
+      expect(await unread()).toMatchObject({
+        unreadMentions: 0, unreadReviews: 0, pendingInvites: 1, unreadCount: 1,
+        items: [{ kind: "invite", resourceId: pending.mapId, read: false }],
+      });
+    };
+    await markAll();
+    await markAll();
+  });
+
   it("exposes Collaborator Directory to all authorized members (including viewers) while blocking outsiders", async () => {
     const owner = "dir-owner";
     const editor = "dir-editor";

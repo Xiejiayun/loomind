@@ -115,6 +115,7 @@ export async function handleNotifications(
       )
       INSERT INTO mindmap_review_reads (mindmap_id, user_sub, last_read_at)
       SELECT id, ?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM target_maps
+      WHERE true
       ON CONFLICT(mindmap_id, user_sub) DO UPDATE SET last_read_at = excluded.last_read_at
     `).bind(subject, normalizedEmail).run();
     return json({ read: true, updatedMaps: Number(result.meta.changes ?? 0) });
