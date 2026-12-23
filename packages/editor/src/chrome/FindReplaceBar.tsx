@@ -8,6 +8,7 @@ import {
   buildReplaceCommandsForTopic,
   type TopicSearchMatch,
 } from "./find-replace.js";
+import { isImeComposingEvent } from "./input-guards.js";
 
 interface FindReplaceBarProps {
   open: boolean;
@@ -107,7 +108,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
       aria-label={t.findReplace.ariaLabel}
       className="absolute right-4 top-3 z-40 w-[352px] max-w-[calc(100vw-32px)] rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-2.5 text-xs text-[var(--lm-text-primary)] shadow-[0_24px_64px_rgba(0,0,0,0.42)] backdrop-blur-2xl"
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !isImeComposingEvent(e)) {
           e.preventDefault();
           onClose();
         }
@@ -135,7 +136,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
               onActiveTopicChange(null);
             }}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (isImeComposingEvent(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 stepMatch(e.shiftKey ? -1 : 1);
@@ -193,7 +194,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
             value={replacement}
             onChange={(e) => onReplacementChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (isImeComposingEvent(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 handleReplaceCurrent();

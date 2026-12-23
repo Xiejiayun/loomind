@@ -45,6 +45,7 @@ import { captureDecisionBriefSnapshot, type SavedDocumentRevisionResolver } from
 import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
 import { findAncestorTopicIds, findTopicsInSheet } from "./chrome/find-replace.js";
 import { FindReplaceBar } from "./chrome/FindReplaceBar.js";
+import { isImeComposingEvent } from "./chrome/input-guards.js";
 import { resolveInitialLeftPanel, type LeftPanelMode } from "./chrome/left-panel.js";
 import { SheetBar } from "./chrome/SheetBar.js";
 import { ShortcutsHelp } from "./chrome/ShortcutsHelp.js";
@@ -1036,7 +1037,7 @@ const MindmapEditorInner: React.FC<
   // contextMenu > CommandK > FindReplaceBar > ZenMode (all paused while PitchMode is active)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || pitchMode) return;
+      if (e.defaultPrevented || isImeComposingEvent(e) || pitchMode) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         if (!cmdkOpen && !shouldHandleEditorScopedShortcut(editorRootRef.current)) return;
         e.preventDefault();
