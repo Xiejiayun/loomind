@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Bell, Check, CheckCheck, Mail, MessageSquare, X } from "lucide-react";
-import type { InboxInvite } from "./api.js";
+import { listInboxInvites, type InboxInvite } from "./api.js";
 import {
   listNotifications,
   markNotificationsRead,
@@ -9,72 +9,123 @@ import {
   type NotificationItem,
 } from "./collab-api.js";
 import { notificationTargetPath } from "./collab-ui-helpers.js";
-import { useI18n } from "./i18n.js";
+import { getWebMessages, useI18n } from "./i18n.js";
 import { navigate } from "./navigation.js";
 import { formatRelativeTime } from "./WorkspaceMapsView.js";
 
+function invitationId(item: NotificationItem) {
+  return item.inviteId ?? item.id.replace(/^invite:/, "");
+}
+
+function withoutInvites(data: NotificationInboxResponse, resolved: ReadonlySet<string>) {
+  const items = data.items.filter(item => item.kind !== "invite" || !resolved.has(invitationId(item)));
+  const removed = data.items.length - items.length;
+  const pendingInvites = Math.max(0, data.pendingInvites - removed);
+  return {
+    ...data, items, pendingInvites,
+    unreadCount: Math.max(0, data.unreadCount - removed),
+    needsCountRefresh: removed < resolved.size && pendingInvites > items.filter(item => item.kind === "invite").length,
+  };
+}
+
+export function useWorkspaceInbox() {
+  const [pendingInvites, setPendingInvites] = useState<InboxInvite[]>([]);
+  const [inviteError, setInviteError] = useState("");
+  const [inbox, setInbox] = useState<ReturnType<typeof withoutInvites> | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const inviteRead = useRef<Set<string> | null>(null);
+  const notificationRead = useRef<Set<string> | null>(null);
+
+  const beginInviteRead = useCallback(() => {
+    const resolved = new Set<string>();
+    inviteRead.current = resolved;
+    return (items: InboxInvite[] | undefined, error = "") => {
+      if (inviteRead.current !== resolved) return;
+      inviteRead.current = null;
+      setInviteError(error);
+      if (items) setPendingInvites(items.filter(item => !resolved.has(item.id)));
+    };
+  }, []);
+
+  const loadInbox = useCallback(async () => {
+    const resolved = new Set<string>();
+    notificationRead.current = resolved;
+    setLoading(true);
+    setLoadError("");
+    try {
+      const data = await listNotifications({ limit: 40 });
+      if (notificationRead.current === resolved) setInbox(withoutInvites(data, resolved));
+    } catch (reason) {
+      if (notificationRead.current === resolved) {
+        setLoadError(reason instanceof Error ? reason.message : getWebMessages().notifications.loadError);
+      }
+    } finally {
+      if (notificationRead.current === resolved) {
+        notificationRead.current = null;
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    let lastRefreshAt = Date.now();
+    void loadInbox();
+    const refreshInbox = () => {
+      const now = Date.now();
+      if (now - lastRefreshAt < 15_000) return;
+      lastRefreshAt = now;
+      void loadInbox();
+      const receiveInvites = beginInviteRead();
+      void listInboxInvites().then(items => receiveInvites(items), reason => {
+        receiveInvites(undefined, reason instanceof Error ? reason.message : getWebMessages().workspace.readCloudError);
+      });
+    };
+    window.addEventListener("focus", refreshInbox);
+    return () => {
+      window.removeEventListener("focus", refreshInbox);
+      inviteRead.current = null;
+      notificationRead.current = null;
+    };
+  }, [beginInviteRead, loadInbox]);
+
+  useEffect(() => {
+    if (inbox?.needsCountRefresh) void loadInbox();
+  }, [inbox, loadInbox]);
+
+  const confirmDecision = (id: string) => {
+    inviteRead.current?.add(id);
+    notificationRead.current?.add(id);
+    setPendingInvites(current => current.filter(item => item.id !== id));
+    setInbox(current => current && withoutInvites(current, new Set([id])));
+  };
+
+  return {
+    beginInviteRead, confirmDecision, pendingInvites, inviteError, dismissInviteError: () => setInviteError(""),
+    inbox, setInbox, loading, loadError, loadInbox,
+  };
+}
+
 export function NotificationInbox({
-  pendingInvites = [],
+  feed,
   onAcceptInvite,
   onDeclineInvite,
   variant = "sidebar",
   onAfterNavigate,
 }: {
-  pendingInvites?: InboxInvite[];
+  feed: ReturnType<typeof useWorkspaceInbox>;
   onAcceptInvite?: (invite: InboxInvite) => Promise<void>;
   onDeclineInvite?: (invite: InboxInvite) => Promise<void>;
   variant?: "sidebar" | "editor";
   onAfterNavigate?: () => void;
 }) {
   const { t, locale } = useI18n();
+  const { pendingInvites, inbox, setInbox, loading, loadError, loadInbox } = feed;
   const [open, setOpen] = useState(false);
-  const [inbox, setInbox] = useState<NotificationInboxResponse | null>(null);
-  const [loading, setLoading] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [busyInviteId, setBusyInviteId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLDialogElement>(null);
-
-  const loadInbox = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    setError("");
-    try {
-      const data = await listNotifications({ limit: 40 });
-      setInbox(data);
-    } catch (reason) {
-      if (!silent) {
-        setError(reason instanceof Error ? reason.message : t.notifications.loadError);
-      }
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  }, [t.notifications.loadError]);
-
-  // Initial lightweight fetch + refresh on window focus (throttled)
-  useEffect(() => {
-    let active = true;
-    let lastFetchedAt = Date.now();
-    void listNotifications({ limit: 40 })
-      .then((data) => {
-        if (active) setInbox(data);
-      })
-      .catch(() => {});
-    const onFocus = () => {
-      const now = Date.now();
-      if (now - lastFetchedAt < 15_000) return;
-      lastFetchedAt = now;
-      void listNotifications({ limit: 40 })
-        .then((data) => {
-          if (active) setInbox(data);
-        })
-        .catch(() => {});
-    };
-    window.addEventListener("focus", onFocus);
-    return () => {
-      active = false;
-      window.removeEventListener("focus", onFocus);
-    };
-  }, []);
 
   useEffect(() => {
     const node = dialogRef.current;
@@ -83,8 +134,13 @@ export function NotificationInbox({
       return;
     }
     if (node && !node.open) node.showModal();
-    void loadInbox(false);
-  }, [open, loadInbox]);
+  }, [open]);
+
+  function openInbox() {
+    setError("");
+    setOpen(true);
+    void loadInbox();
+  }
 
   const fallbackInviteItems: NotificationItem[] = pendingInvites.map((inv) => ({
     id: `invite:${inv.id}`,
@@ -131,7 +187,7 @@ export function NotificationInbox({
   }
 
   function resolveInvite(item: NotificationItem): InboxInvite | null {
-    const id = item.inviteId ?? item.id.replace(/^invite:/, "");
+    const id = invitationId(item);
     const matched = pendingInvites.find((inv) => inv.id === id);
     if (matched) return matched;
     if (item.kind !== "invite" || !item.resourceId || !item.resourceType) return null;
@@ -156,17 +212,6 @@ export function NotificationInbox({
     setError("");
     try {
       await handler(invite);
-      setInbox((current) => {
-        if (!current) return current;
-        const nextItems = current.items.filter((entry) => entry.id !== item.id);
-        const nextPending = Math.max(0, current.pendingInvites - 1);
-        return {
-          ...current,
-          items: nextItems,
-          pendingInvites: nextPending,
-          unreadCount: Math.max(0, current.unreadCount - 1),
-        };
-      });
       if (decision === "accept") {
         dialogRef.current?.close();
         onAfterNavigate?.();
@@ -210,7 +255,7 @@ export function NotificationInbox({
             ? `${t.workspace.navNotifications} (${t.notifications.unreadCountAria(unreadCount)})`
             : t.workspace.navNotifications
         }
-        onClick={() => setOpen(true)}
+        onClick={openInbox}
       >
         <Bell size={14} aria-hidden="true" />
         <span>{t.workspace.navNotifications}</span>
@@ -230,7 +275,7 @@ export function NotificationInbox({
             ? `${t.notifications.title} (${t.notifications.unreadCountAria(unreadCount)})`
             : t.notifications.title
         }
-        onClick={() => setOpen(true)}
+        onClick={openInbox}
       >
         <Bell size={13} aria-hidden="true" />
         {unreadCount > 0 && (
@@ -285,9 +330,9 @@ export function NotificationInbox({
                 </div>
               </div>
 
-              {error && (
+              {(error || loadError) && (
                 <p className="lm-form-error" role="alert">
-                  {error}
+                  {error || loadError}
                 </p>
               )}
 
@@ -311,7 +356,7 @@ export function NotificationInbox({
                           ? t.notifications.kindInvite
                           : t.notifications.kindReview;
                     const Icon = item.kind === "mention" ? AtSign : item.kind === "invite" ? Mail : MessageSquare;
-                    const inviteId = item.inviteId ?? item.id.replace(/^invite:/, "");
+                    const inviteId = invitationId(item);
                     const isBusyInvite = busyInviteId === inviteId;
                     return (
                       <li
