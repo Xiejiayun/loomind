@@ -42,6 +42,7 @@ export interface OutlinerViewProps {
   isDark?: boolean;
   variant?: "full" | "sidebar";
   readOnly?: boolean;
+  filterInputRef?: React.Ref<HTMLInputElement>;
   onSelectTopic?: (topicId: string) => void;
   onExpandFullscreen?: () => void;
   onClose?: () => void;
@@ -287,6 +288,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
   isDark = false,
   variant = "full",
   readOnly = false,
+  filterInputRef,
   onSelectTopic,
   onExpandFullscreen,
   onClose,
@@ -705,6 +707,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
         <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-[6px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-2 py-1 text-[11.5px] text-[var(--lm-text-primary)] focus-within:border-[var(--lm-accent-border)]">
           <Search className={`h-3 w-3 shrink-0 ${mutedTextCls}`} />
           <input
+            ref={filterInputRef}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t.outliner.searchPlaceholder}
