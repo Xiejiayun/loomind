@@ -106,6 +106,10 @@ export interface HybridCanvasProps {
   externalCameraTarget?: ExternalCameraTarget | null;
 }
 
+function isButtonOrLink(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest("button, [role='button'], a[href]"));
+}
+
 export function acceptsCanvasInput(editor: HTMLElement | null): boolean {
   const focused = document.activeElement as HTMLElement | null;
   const outlineRow = focused?.closest("[data-outline-topic-id]");
@@ -989,13 +993,17 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
 
   // Clipboard Copy / Cut / Paste (Topics, Markdown/Multi-line text, and Images)
   useEffect(() => {
+    const acceptsTopicClipboard = (event: ClipboardEvent) =>
+      !event.defaultPrevented && !editingTopicId && !pitchMode &&
+      acceptsCanvasInput(editorRootRef.current) && !isButtonOrLink(document.activeElement);
+
     const hasActiveTextSelection = () => {
       const sel = window.getSelection();
       return Boolean(sel && sel.toString().length > 0);
     };
 
     const onCopy = (e: ClipboardEvent) => {
-      if (editingTopicId || pitchMode || !acceptsCanvasInput(editorRootRef.current) || hasActiveTextSelection()) return;
+      if (!acceptsTopicClipboard(e) || hasActiveTextSelection()) return;
       if (selectedTopicIds.length === 0) return;
       const bundle = serializeTopicsForClipboard(sheet, selectedTopicIds, doc.assets);
       if (!bundle) return;
@@ -1006,7 +1014,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     };
 
     const onCut = (e: ClipboardEvent) => {
-      if (readOnly || editingTopicId || pitchMode || !acceptsCanvasInput(editorRootRef.current) || hasActiveTextSelection()) return;
+      if (readOnly || !acceptsTopicClipboard(e) || hasActiveTextSelection()) return;
       if (selectedTopicIds.length === 0) return;
       const bundle = serializeTopicsForClipboard(sheet, selectedTopicIds, doc.assets);
       if (!bundle) return;
@@ -1023,7 +1031,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     };
 
     const onPaste = (e: ClipboardEvent) => {
-      if (readOnly || editingTopicId || pitchMode || !acceptsCanvasInput(editorRootRef.current)) return;
+      if (readOnly || !acceptsTopicClipboard(e)) return;
       const targetId = selectedTopicIds[0];
       if (!targetId || !e.clipboardData) return;
 
@@ -1129,7 +1137,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const ks = keyStateRef.current;
       if (ks.editingTopicId || ks.pitchMode || !acceptsCanvasInput(editorRootRef.current)) return;
-      if (!e.metaKey && !e.ctrlKey && e.target instanceof Element && e.target.closest("button, [role='button']") && !containerRef.current?.contains(e.target)) return;
 
       const {
         sheet: curSheet,
@@ -1182,6 +1189,19 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
         }
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        if (ks.readOnly) return;
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+
+      if (isButtonOrLink(e.target)) {
+        if (e.key === "Backspace") e.preventDefault();
+        return;
+      }
+
       if (
         (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") &&
         !e.ctrlKey &&
@@ -1210,14 +1230,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
             el?.focus({ preventScroll: true });
           });
         }
-        return;
-      }
-
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        if (ks.readOnly) return;
-        e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
         return;
       }
 
