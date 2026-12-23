@@ -41,6 +41,7 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
   const { t } = useEditorI18n();
 
   const editor = useEditor({
+    immediatelyRender: false,
     extensions: [
       StarterKit.configure({
         heading: false,

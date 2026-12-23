@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createDocument, createTopic } from "@mindmap/core/model";
-import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
+import { confirmImport, openBlankEditor, openFileDialog, useLocalFixtures } from "./fixtures.js";
 
 async function observeInitialCaret(page: Page) {
   await page.addInitScript(() => {
@@ -29,6 +29,43 @@ async function observeInitialCaret(page: Page) {
     };
   });
 }
+
+test("a cold topic editor retains its first input when timers precede the next posted task", async ({ page }) => {
+  await useLocalFixtures(page);
+  const load = Promise.withResolvers<void>();
+  await page.route("**/assets/TopicEditor-*.js", async route => {
+    await load.promise;
+    await route.continue();
+  });
+  const topic = page.getByRole("application").getByRole("treeitem").first();
+  const field = topic.locator(".ProseMirror[contenteditable=true]");
+  try {
+    await page.goto("/sandbox", { waitUntil: "domcontentloaded" });
+    await topic.click();
+    await topic.press("F2");
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+    await page.evaluate(() => {
+      const post = MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage = function (...args) {
+        if (args[0] !== null || !document.activeElement?.matches(".ProseMirror[contenteditable=true]")) return Reflect.apply(post, this, args);
+        MessagePort.prototype.postMessage = post;
+        requestAnimationFrame(() => Reflect.apply(post, this, args));
+      };
+    });
+  } finally {
+    load.resolve();
+  }
+  await expect(field).toBeFocused();
+  await page.keyboard.insertText(" Q3");
+  await expect(field).toHaveText("Central Topic Q3");
+  await page.clock.runFor(64);
+  await expect(field).toBeFocused();
+  await expect(field).toHaveText("Central Topic Q3");
+  await field.press("Enter");
+  await expect(field).toHaveCount(0);
+  await expect(topic).toContainText("Central Topic Q3");
+});
 
 test("composing Enter keeps editing and blur commits without stealing focus later", async ({ page }) => {
   const topic = await openTopic(page);
