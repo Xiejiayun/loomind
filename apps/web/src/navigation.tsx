@@ -7,11 +7,27 @@ export function navigate(path: string, replace = false) {
   window.scrollTo(0, 0);
 }
 
+function commitFocusedMapEdit() {
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement) || !focused.closest(".lm-editor-host")) return;
+  if (focused.closest(
+    "[data-topic-id] [data-topic-title], [data-topic-id] input, [data-outline-virtualized] :is(input, textarea), [role='tab'] input",
+  )) focused.blur();
+}
+
 export function useRoute() {
   const current = () => ({ pathname: location.pathname, search: location.search, hash: location.hash });
   const [route, setRoute] = useState(current);
   useEffect(() => {
-    const update = () => setRoute(current());
+    let pathname = location.pathname;
+    const update = () => {
+      const next = current();
+      if (next.pathname !== pathname) {
+        pathname = next.pathname;
+        commitFocusedMapEdit();
+      }
+      setRoute(next);
+    };
     window.addEventListener("popstate", update);
     window.addEventListener("hashchange", update);
     return () => { window.removeEventListener("popstate", update); window.removeEventListener("hashchange", update); };
