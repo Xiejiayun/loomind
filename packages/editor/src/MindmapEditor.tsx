@@ -731,11 +731,14 @@ const MindmapEditorInner: React.FC<
     [fileAction, chromeTheme, activeTheme, layoutDoc, drillRootId, layout],
   );
 
+  const aiPanelOpenerRef = useRef<Element | null>(null);
   const toggleAiPanel = useCallback(() => {
     if (!canOpenAiPanel) return;
     if (zenMode) setZenMode(false);
     if (formatCoversLeft) setFormatPanelOpen(false);
-    setLeftPanel((prev) => (prev === "ai" && !formatCoversLeft && !zenMode ? "none" : "ai"));
+    const closing = leftPanelRef.current === "ai" && !formatCoversLeft && !zenMode;
+    aiPanelOpenerRef.current = closing ? null : document.activeElement;
+    setLeftPanel(closing ? "none" : "ai");
   }, [canOpenAiPanel, zenMode, setZenMode, formatCoversLeft, setFormatPanelOpen, setLeftPanel]);
 
   const outlineFilterRef = useRef<HTMLInputElement>(null);
@@ -1246,6 +1249,7 @@ const MindmapEditorInner: React.FC<
                 <EditorErrorBoundary label={t.aiChat.ariaLabel}>
                   <LazyAiChatPanel
                     open={showAiPanelVisible}
+                    openerRef={aiPanelOpenerRef}
                     embedded
                     isDark={isDark}
                     layout={layout}

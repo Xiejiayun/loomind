@@ -118,6 +118,7 @@ interface ExecutePromptExtras {
 export interface AiChatPanelProps {
   onDecisionTaskEvent?: DecisionTaskEventSink;
   open: boolean;
+  openerRef?: React.RefObject<Element | null>;
   isDark: boolean;
   layout: MindmapLayoutResult;
   seedTitle?: string;
@@ -937,6 +938,7 @@ ChatMessageRow.displayName = "ChatMessageRow";
 export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
   onDecisionTaskEvent,
   open,
+  openerRef,
   isDark,
   layout,
   seedTitle,
@@ -1236,13 +1238,20 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
   }, []);
 
   useEffect(() => {
-    if (open) {
-      stickToBottomRef.current = true;
-    }
-    if (open && !readOnly) {
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [open, readOnly]);
+    if (!open) return;
+    stickToBottomRef.current = true;
+    if (readOnly) return;
+    const frame = requestAnimationFrame(() => {
+      const input = inputRef.current;
+      const opener = openerRef?.current;
+      if (openerRef) openerRef.current = null;
+      if (!input) return;
+      const { activeElement, body, documentElement } = input.ownerDocument;
+      if (activeElement && activeElement !== body && activeElement !== documentElement && activeElement !== opener) return;
+      input.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, readOnly, openerRef]);
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
