@@ -62,6 +62,18 @@ test("manual E2E verifies both desktop chart projects alongside the mobile shard
   assert.match(workflow, /name: browser-failure-\$\{\{ github\.run_id \}\}[\s\S]*retention-days: 7/);
 });
 
+test("manual E2E shards reuse the SDK browser image matching the locked Playwright version", () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const version = JSON.parse(read("package.json")).devDependencies["@playwright/test"];
+  const image = /^ +image: (mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-[\w.-]+@sha256:[a-f0-9]{64})\s*$/m;
+  const sdk = image.exec(read(".github/workflows/ci.yml"));
+  assert.ok(sdk);
+  assert.equal(sdk[2], version);
+  const job = read(".github/workflows/e2e-manual.yml").split(/^ {2}e2e:$/m)[1].split(/^ {2}\S/m)[0];
+  assert.equal(image.exec(job)?.[1], sdk[1]);
+  assert.doesNotMatch(job, /playwright install|\.cache\/ms-playwright/);
+});
+
 test("docs-only changes skip CI and are not deploy-relevant", () => {
   const scope = classifyCiScope(["README.md", "docs/DEPLOYMENT.md", "AGENTS.md", ".gitignore"]);
   assert.equal(scope.runCi, false);
