@@ -222,12 +222,24 @@ test("old Library links open Personal; Shared maps holds direct shares while joi
     ],
     maps: [personal, ...incoming, { ...personal, id: crypto.randomUUID(), title: "Team plan", workspaceId: team, access: "viewer" }],
   });
+  for (const [workspaceId, title] of [[team, "Team outline"], [work, "Work brief"]] as const) {
+    const template = { id: crypto.randomUUID(), title, createdAt: new Date().toISOString() };
+    await page.route(`**/api/workspaces/${workspaceId}/templates`, (route) =>
+      route.request().method() === "GET" ? route.fulfill({ json: [template] }) : route.fallback());
+  }
   await page.goto("/app/library");
   await expect(page).toHaveURL(/\/app\/personal$/);
   const sidebar = page.locator("#lm-workspace-sidebar");
   const librarySection = sidebar.getByRole("region", { name: "Mind map library" });
   const workspacesSection = sidebar.getByRole("region", { name: "Select workspace" });
   const main = page.getByRole("main");
+  const expectInvitedTemplates = async () => {
+    const catalog = main.getByRole("region", { name: "Team templates in Invited team" });
+    await expect(catalog.getByText("Team outline", { exact: true })).toBeVisible();
+    await expect(catalog.getByRole("alert")).toHaveCount(0);
+    await expect(catalog.getByRole("button", { name: /^(Create copy from template|Remove template):/ })).toHaveCount(0);
+    await expect(main.getByText("Work brief", { exact: true })).toHaveCount(0);
+  };
   await expect(sidebar.getByRole("link", { name: "Library" })).toHaveCount(0);
   await expect(main.getByRole("link", { name: "My plan" })).toBeVisible();
   await expect(main.getByRole("button", { name: "Delete My plan" })).toBeAttached();
@@ -254,6 +266,7 @@ test("old Library links open Personal; Shared maps holds direct shares while joi
   await expect(main.getByText("Joined · Read-only", { exact: true })).toBeVisible();
   await expect(main.getByRole("link", { name: "Team plan" })).toBeVisible();
   await expect(main.getByRole("link", { name: "New Mind Map" })).toHaveCount(0);
+  await expectInvitedTemplates();
   await page.goBack();
   await expect(main.getByRole("heading", { name: /Shared maps/ })).toBeVisible();
 
@@ -261,11 +274,17 @@ test("old Library links open Personal; Shared maps holds direct shares while joi
   await page.getByRole("option", { name: "Switch to workspace: Work", exact: true }).click();
   await expect(main.getByText("Private", { exact: true })).toBeVisible();
   await expect(main.getByRole("button", { name: "Share", exact: true })).toBeVisible();
+  const catalog = main.getByRole("region", { name: "Team templates in Work" });
+  await expect(catalog.getByRole("button", { name: "Create copy from template: Work brief" })).toBeVisible();
+  await expect(catalog.getByRole("button", { name: "Remove template: Work brief" })).toBeVisible();
+  await expect(catalog.getByRole("alert")).toHaveCount(0);
+  await expect(main.getByText("Team outline", { exact: true })).toHaveCount(0);
   await main.getByRole("link", { name: "New Mind Map" }).click();
   await expect(main.getByRole("combobox", { name: "Save to space" })).toHaveValue(work);
   await page.goto(`/app?workspace=${team}`);
   await expect(page).toHaveURL(`/app/workspaces/${team}`);
   await expect(main.getByRole("link", { name: "Team plan" })).toBeVisible();
+  await expectInvitedTemplates();
 });
 
 async function centerOf(row: Locator) {
