@@ -47,7 +47,9 @@ jobs:
   e2e:
     name: E2E (${{ matrix.desktop || format('{0}/8', matrix.shard) }})
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -89,27 +91,6 @@ jobs:
         with:
           name: web-dist-${{ github.run_id }}
           path: apps/web/dist
-
-      - name: Read Playwright version
-        id: pw
-        run: |
-          PW_VERSION="$(node -p "require('./package.json').devDependencies['@playwright/test']")"
-          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Playwright browsers
-        id: pw-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-chromium-webkit-${{ steps.pw.outputs.version }}
-
-      - name: Install test browsers
-        run: |
-          if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-            pnpm exec playwright install-deps chromium webkit
-          else
-            pnpm exec playwright install --with-deps chromium webkit
-          fi
 
       - name: Verify mobile browser flows
         if: matrix.shard
