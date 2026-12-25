@@ -955,7 +955,7 @@ describe("required Pro web search through the Worker", () => {
     expect(events.at(-1)?.event).toBe("done");
   });
 
-  it("allows in-flight Grok image search to finish in chat turns and attaches hero image when user asks for images", async () => {
+  it("allows in-flight Grok image search to finish in chat turns and attaches matching image when user asks for images", async () => {
     const env = {
       ...requiredEnv(),
       PRO_CRITIC_BASE_URL: "https://grok-chat.test/v1",
@@ -970,39 +970,50 @@ describe("required Pro web search through the Worker", () => {
       summary: "补充火星配图",
       ops: [],
     };
-    let resolveGrok!: (response: Response) => void;
-    const grokDeferred = new Promise<Response>((resolve) => {
-      resolveGrok = resolve;
-    });
     const realFetch = globalThis.fetch;
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input);
       if (url === "https://grok-chat.test/v1/responses") {
-        return grokDeferred;
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => {
+            resolve(Response.json({
+              status: "completed",
+              output: [{
+                type: "web_search_call",
+                status: "completed",
+                action: {
+                  type: "search",
+                  sources: [{ url: nasaPage, title: "Mars Photo", image_url: nasaImage }],
+                },
+              }],
+            }));
+          }, 20);
+        });
       }
       if (url === endpoint) {
-        const body = JSON.parse(String(init?.body)) as { tool_choice?: string };
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string; input?: string };
         if (body.tool_choice === "required") {
           return Promise.resolve(Response.json({
             status: "completed",
             output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }],
           }));
         }
-        // Release Grok shortly after chat model returns
-        setTimeout(() => {
-          resolveGrok(Response.json({
-            status: "completed",
-            output: [{
-              type: "web_search_call",
-              status: "completed",
-              action: {
-                type: "search",
-                sources: [{ url: nasaPage, title: "Mars Photo", image_url: nasaImage }],
-              },
-            }],
+        // If searchImages were already folded in before primary generation, emit setImage directly;
+        // otherwise return ops:[] so late pendingMediaSearch resolution attaches via semantic matcher.
+        if (body.input?.includes(nasaImage)) {
+          return Promise.resolve(Response.json({
+            output_text: JSON.stringify({
+              ...chatReply,
+              ops: [{ kind: "setImage", targetTopicId: "topic-mars", image: { url: nasaImage, sourceUrl: nasaPage, alt: "Mars Photo", pos: "top" } }],
+            }),
           }));
-        }, 20);
+        }
         return Promise.resolve(Response.json({ output_text: JSON.stringify(chatReply) }));
+      }
+      if (url === "https://required-search.test/v1/chat/completions") {
+        return Promise.resolve(Response.json({
+          choices: [{ message: { content: JSON.stringify({ assignments: [{ path: "0", imageIndex: 0, alt: "火星实拍图" }] }) } }],
+        }));
       }
       if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
       return realFetch(input, init);
@@ -1036,6 +1047,84 @@ describe("required Pro web search through the Worker", () => {
       },
     });
     expect(events.at(-1)?.event).toBe("done");
+  });
+
+  it("refuses to force-attach unrelated Grok images onto a Forbidden City chat turn when semantic matcher finds no match", async () => {
+    const env = {
+      ...requiredEnv(),
+      PRO_CRITIC_BASE_URL: "https://grok-chat-unrelated.test/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    };
+    const fallingwaterImg = "https://upload.wikimedia.org/wikipedia/commons/e/e6/Fallingwater_-_Frank_Lloyd_Wright.jpg";
+    const chatReply = {
+      plan: { goal: "Check images for Forbidden City", steps: ["Inspect image candidates"] },
+      message: "目前没有找到与北京故宫直接匹配的可用图片。",
+      summary: "未找到匹配配图",
+      ops: [],
+    };
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === "https://grok-chat-unrelated.test/v1/responses") {
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => {
+            resolve(Response.json({
+              status: "completed",
+              output: [{
+                type: "web_search_call",
+                status: "completed",
+                action: {
+                  type: "search",
+                  sources: [{
+                    url: "https://en.wikipedia.org/wiki/Fallingwater",
+                    title: "Fallingwater architecture",
+                    image_url: fallingwaterImg,
+                  }],
+                },
+              }],
+            }));
+          }, 20);
+        });
+      }
+      if (url === endpoint) {
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string };
+        if (body.tool_choice === "required") {
+          return Promise.resolve(Response.json({
+            status: "completed",
+            output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }],
+          }));
+        }
+        return Promise.resolve(Response.json({ output_text: JSON.stringify(chatReply) }));
+      }
+      if (url === "https://required-search.test/v1/chat/completions") {
+        return Promise.resolve(Response.json({
+          choices: [{ message: { content: JSON.stringify({ assignments: [] }) } }],
+        }));
+      }
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+
+    const events = await stream(env, {
+      intent: "chat",
+      prompt: "添加三张图片",
+      targetTopicId: "root",
+      locale: "zh",
+      context: {
+        outline: {
+          id: "root",
+          title: "北京故宫：从紫禁城到博物院",
+          children: [
+            { id: "n-1", title: "太和殿与中轴线" },
+            { id: "n-2", title: "钟表馆与珍宝馆" },
+          ],
+        },
+      },
+    });
+
+    expect(events.filter((e) => e.event === "commands")).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ event: "done", data: { appliedCount: 0 } });
   });
 });
 

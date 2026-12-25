@@ -882,13 +882,58 @@ export interface ChatRouteResult {
   routerUsedModel: boolean;
 }
 
-const CHAT_MEDIA_REQUEST_RE = /(?:图|图片|配图|照片|插图|示意图|架构图|截图|海报|封面|\b(?:image|images|photo|photos|picture|pictures|visual|visuals|diagram|illustration)\b)/i;
+const CHAT_MEDIA_REQUEST_RE = /(?:(?:配|找|搜|搜索|查|加|添|添加|插入|贴|放|补|补充|来|要|换|生成)(?:一?[张幅组份些个]|[几多两二三四五六七八九十\d]+[张幅组份些个]?)?(?:给)?(?:(?:高清|高分辨率|清晰|精美|好看|真实|实景|实拍|参考|相关|匹配|合适|对应|代表性|经典)(?:的)?)*?(?:图|图片|配图|照片|插图|示意图|架构图|截图|海报|封面)|图片|配图|照片|插图|示意图|架构图|截图|海报|封面|\b(?:image|images|photo|photos|picture|pictures|visual|visuals|diagram|illustration|illustrations)\b)/i;
 const CHAT_CRITIQUE_RE = /(?:盲点|质检|反方|质疑|漏洞|挑刺|红队|审视风险|批判|反对意见|\b(?:red\s*team|blind\s*spots?|critique|devil'?s\s+advocate|stress[- ]?test|counter[- ]?arguments?|poke\s+holes)\b)/i;
 const CHAT_DIVERGE_RE = /(?:跨界|反共识|二阶效应|发散|脑洞|另类视角|逆向思维|\b(?:diverge|contrarian|cross[- ]?domain|second[- ]?order|unconventional|lateral\s+thinking)\b)/i;
 const CHAT_PURE_EDIT_RE = /(?:重命名|改名|改标题|移动|挪到|调整|平衡|左右|排序|排列|加外框|聚类|概要|摘要|换配色|换布局|换结构|切到|改成|转为|拆分任务|待办|\b(?:rename|retitle|move|reorder|rearrange|balance|sort|left|right|boundary|cluster|summarize|summary|restyle|palette|layout|skeleton|structure|tasks?|todo)\b)/i;
 const CHAT_RESEARCH_RE = /(?:最新|查一下|搜索|联网|调研|数据|价格|定价|官方文档|基准|案例|对比|\b(?:latest|search|lookup|look\s+up|research|official\s+docs?|pricing|benchmark|metrics?|stats?|case\s+study|202[5-9])\b)/i;
 const CHAT_QA_RE = /(?:为什么|怎么|如何|是什么|有哪些|解释|区别|含义|多少|[?？]|\b(?:why|how|what|which|who|when|where|explain|compare|difference|summarize\s+what)\b)/i;
 const VALID_CHAT_MODES = new Set<ChatRouteMode>(["qa", "map_edit", "research_qa", "critique", "diverge", "media_request"]);
+
+const CHAT_REFERENTIAL_RE = /(?:这个|当前|该节点|这个分支|这张导图|当前导图|本图|导图|脑图|思维导图|节点|分支|刚才|上面|这里|它|它们|这几个|那个|\b(?:this|that|here|current|above|it|them|these|those|mind\s*map|map|node|nodes|branch|branches|topic|topics)\b)/i;
+
+const CHAT_MEDIA_MAP_CONTEXT_RE = /(?:这张导图|当前导图|本图|导图|脑图|思维导图|主要节点|各个节点|每个节点|关键节点|这个节点|当前节点|该节点|节点|分支|主题|\b(?:this\s+(?:map|mind\s*map|node|topic|branch|sheet)|current\s+(?:map|node|topic|branch)|the\s+(?:map|mind\s*map|nodes?|topics?|branches?)|key\s+nodes?|main\s+nodes?|each\s+node)\b)/i;
+
+/**
+ * Extracts concrete subject terms from a chat media request by stripping generic
+ * image-request wrappers, polite prefixes, counts, map/node references, and media nouns.
+ * Returns empty string when the prompt has no standalone subject (e.g. "添加三张图片", "add 3 images").
+ */
+function extractMediaRequestSubject(prompt: string): string {
+  let text = prompt.trim();
+  if (!text) return "";
+
+  text = text
+    // Strip Chinese polite / action lead-ins and referential map targets
+    .replace(/^(?:请|麻烦|能不能|可以|帮|帮忙)?(?:帮我|给我|替我|为我)?/u, "")
+    .replace(/(?:^|\s)(?:给|为|往|在|把)(?:这[张个份幅]|当前|本|该)?(?:思维导图|导图|脑图|本图|主要节点|各个节点|每个节点|关键节点|所有节点|全部节点|节点|分支|主题)(?:里|中|上)?/gu, " ")
+    .replace(/(?:这[张个份幅]|当前|本|该)(?:思维导图|导图|脑图|节点|分支|主题)/gu, " ")
+    .replace(/(?:本图|主要节点|各个节点|每个节点|关键节点|所有节点|全部节点|导图|脑图|思维导图)/gu, " ")
+    // Strip Chinese media request verbs, quantifiers, quality adjectives, and media nouns
+    .replace(/(?:再|也|顺便|一起|分别)?(?:添加|加上|加入|插入|配上|配几张|配一些|配|贴上|贴|放上|放|补充|补上|补|找一下|找找|找|搜一下|搜搜|搜索|搜|查一下|查|来|要|换|生成)(?:一下)?/gu, " ")
+    .replace(/(?:[一几多两二三四五六七八九十\d]+[张幅组份些个]|[几多两二三四五六七八九十\d]+(?=\s*(?:给|高清|实景|实拍|参考|相关|图片|配图|照片|插图|图|$)))(?:给)?/gu, " ")
+    .replace(/(?:高清|高分辨率|清晰|精美|好看|真实|实景|实拍|相关|匹配|合适|对应|代表性|经典)(?:的)?/gu, " ")
+    .replace(/(?:图片|配图|照片|插图|示意图|架构图|截图|海报|封面|图像|影像|图)/gu, " ")
+    // Strip English polite / action wrappers, counts, adjectives, targets, and media nouns
+    .replace(/\b(?:please|can|could|would|you|help|me|for|to|into|onto|on|in|of|about|with|some|any|few|several|more|relevant|related|matching|good|nice|high[- ]?res(?:olution)?|hd|real|actual|the|this|that|these|those|current|my|our|a|an)\b/gi, " ")
+    .replace(/\b(?:add|insert|attach|include|put|find|search|fetch|get|give|show|generate|create|source|pick|use|need|want)\b/gi, " ")
+    .replace(/\b(?:mind\s*maps?|maps?|nodes?|topics?|branches?|sheets?|diagrams?|illustrations?|images?|photos?|photographs?|pictures?|visuals?|artwork|artworks|screenshots?|posters?|covers?)\b/gi, " ")
+    .replace(/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b/gi, " ")
+    // Normalize Chinese/English conjunctions and punctuation into clean spaces
+    .replace(/[，,、；;：:。！？!?/-]+/gu, " ")
+    .replace(/(?:^|\s)(?:和|与|及|以及|还有|的|给|把|把这|一下|and|or)(?=\s|$)/giu, " ")
+    // Strip trailing/leading Chinese filler particles glued to phrases (e.g. "太和殿和钟表馆的" -> "太和殿 钟表馆")
+    .replace(/(?:的|给)+(?=\s|$)/gu, " ")
+    .replace(/(?:^|\s)(?:关于|有关|的|给)+/gu, " ")
+    .replace(/([\u3400-\u9fff]{2,})(?:和|与|及|以及)([\u3400-\u9fff]{2,})/gu, "$1 $2")
+    .replace(/(?:^|\s)(?:给|的|把|在|往|为)(?=\s|$)/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+
+  // Single stray CJK character or 1-char Latin remnant is not a real standalone subject
+  if (text.length < 2) return "";
+  return text;
+}
 
 function findOutlineTopicChain(
   outline: unknown,
@@ -927,11 +972,51 @@ function buildDeterministicChatSearchQuery(
 
   if (!prompt) return focusTitle ? cleanSearchQuery(focusTitle) : undefined;
 
+  if (chatMode === "media_request") {
+    const extractedSubject = extractMediaRequestSubject(prompt);
+    const cleanedFocus = focusTitle ? cleanSearchQuery(focusTitle) : undefined;
+
+    if (!extractedSubject) {
+      return cleanedFocus;
+    }
+
+    if (cleanedFocus) {
+      const subjectLower = extractedSubject.toLowerCase();
+      const targetLower = (chain.targetTitle ?? cleanedFocus).toLowerCase();
+      const rootLower = (chain.rootTitle ?? cleanedFocus).toLowerCase();
+      // If user explicitly asked for an unrelated self-contained subject without map references
+      // (e.g. "给我找几张梵高星月夜的高清图片" while browsing another map), keep their explicit subject cleanly.
+      const mentionsMapContext = CHAT_MEDIA_MAP_CONTEXT_RE.test(prompt);
+      const alreadyMentionsFocus =
+        subjectLower.includes(targetLower) ||
+        subjectLower.includes(rootLower) ||
+        (chain.rootTitle ? rootLower.includes(subjectLower) : false);
+      if (alreadyMentionsFocus) {
+        // When user named a sub-subject that is already part of focusTitle or contains focusTitle,
+        // keep full focusTitle if subject is just a fragment of rootTitle, otherwise keep extractedSubject.
+        if (subjectLower.includes(targetLower) || subjectLower.includes(rootLower)) {
+          return cleanSearchQuery(extractedSubject);
+        }
+        return cleanSearchQuery(`${cleanedFocus} ${extractedSubject}`);
+      }
+      // If user asks to add/attach images to the map (e.g. "添加三张太和殿和钟表馆的图片" or "给导图配太和殿的图")
+      // vs standalone lookup ("给我找几张梵高星月夜的高清图片"):
+      const isAddOrAttachToMap =
+        mentionsMapContext ||
+        /(?:添加|插入|加上|加入|配|贴|放|补|\b(?:add|insert|attach|include|put)\b)/i.test(prompt);
+      if (isAddOrAttachToMap) {
+        return cleanSearchQuery(`${cleanedFocus} ${extractedSubject}`);
+      }
+    }
+
+    return cleanSearchQuery(extractedSubject);
+  }
+
   // When the user gives a short referential or structural command (e.g. "把左右分支平衡一下", "rename this",
   // "展开这个节点", "查一下最新数据"), anchor the search query onto the actual map/topic subject.
   const isReferential =
     prompt.length <= 28 &&
-    /(?:这个|当前|该节点|这个分支|刚才|上面|这里|左右|一下|\b(?:this|that|here|current|above|it|them)\b)/i.test(prompt);
+    /(?:这个|当前|该节点|这个分支|这张导图|当前导图|本图|导图|刚才|上面|这里|左右|一下|\b(?:this|that|here|current|above|it|them|map|mind\s*map)\b)/i.test(prompt);
   if ((chatMode === "map_edit" || isReferential) && focusTitle) {
     const cleanedPrompt = cleanSearchQuery(prompt);
     if (chatMode === "map_edit" && CHAT_PURE_EDIT_RE.test(prompt) && !CHAT_RESEARCH_RE.test(prompt)) {
@@ -983,8 +1068,6 @@ export function buildDeterministicChatRoute(req: WorkerAiRequest): ChatRouteResu
   };
 }
 
-const CHAT_REFERENTIAL_RE = /(?:这个|当前|该节点|这个分支|刚才|上面|这里|它|它们|这几个|那个|\b(?:this|that|here|current|above|it|them|these|those)\b)/i;
-
 export function shouldSkipChatRouterModel(
   req: WorkerAiRequest,
   baseline: ChatRouteResult,
@@ -1004,9 +1087,22 @@ export function shouldSkipChatRouterModel(
   ) {
     return true;
   }
-  // Explicit non-referential media/critique/diverge commands already have exact deterministic routing.
+  if (baseline.chatMode === "media_request") {
+    const extractedSubject = extractMediaRequestSubject(prompt);
+    const hasOutline = Boolean(req.context?.outline);
+    const isContextualMediaEdit =
+      CHAT_REFERENTIAL_RE.test(prompt) ||
+      CHAT_MEDIA_MAP_CONTEXT_RE.test(prompt) ||
+      (hasOutline && /(?:添加|插入|加上|加入|配|贴|放|补|\b(?:add|insert|attach|include|put)\b)/i.test(prompt));
+    // Only skip the router model for self-contained media queries with a concrete subject and no map-context ambiguity.
+    if (!extractedSubject || extractedSubject.length < 3 || isContextualMediaEdit) {
+      return false;
+    }
+    return prompt.length >= 6;
+  }
+  // Explicit non-referential critique/diverge commands already have exact deterministic routing.
   if (
-    (baseline.chatMode === "media_request" || baseline.chatMode === "critique" || baseline.chatMode === "diverge") &&
+    (baseline.chatMode === "critique" || baseline.chatMode === "diverge") &&
     !CHAT_REFERENTIAL_RE.test(prompt) &&
     prompt.length >= 6
   ) {
