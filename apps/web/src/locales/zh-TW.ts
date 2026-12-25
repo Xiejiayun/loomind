@@ -837,7 +837,6 @@ export const zhTW: WebMessages = {
     resetBtn: "重設畫布",
     resetTitle: "重設本機沙盒畫布",
     resetConfirm: "確定清空目前本機沙盒草稿並恢復初始範本嗎？未匯出的修改將被取代。",
-    aiRequiresSignIn: "本機沙盒不會連線雲端 AI。點擊下方按鈕登入即可將草稿儲存至雲端並開啟 AI 對話。",
   },
   legal: {
     termsTitle: "服務條款",

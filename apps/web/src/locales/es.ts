@@ -830,14 +830,13 @@ export const es: WebMessages = {
   },
   sandbox: {
     badge: "Sandbox local · Solo en dispositivo",
-    localOnlyHint: "Tu borrador permanece en este navegador sin llamadas al servidor",
+    localOnlyHint: "Tu borrador se guarda solo en este navegador",
     saveToCloudBtn: "Iniciar sesión para guardar y activar IA",
     importToWorkspaceBtn: "Guardar en mi espacio",
     saveToCloudHint: "Importa este borrador en la nube y desbloquea la IA",
     resetBtn: "Restablecer lienzo",
     resetTitle: "Restablecer lienzo local",
     resetConfirm: "¿Restablecer este borrador local a una plantilla limpia? Se perderán los cambios no exportados.",
-    aiRequiresSignIn: "El sandbox local funciona 100 % sin conexión. Pulsa abajo para iniciar sesión, importar este mapa y activar la IA.",
   },
   legal: {
     termsTitle: "Términos del servicio",

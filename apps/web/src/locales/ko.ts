@@ -837,7 +837,6 @@ export const ko: WebMessages = {
     resetBtn: "캔버스 초기화",
     resetTitle: "샌드박스 캔버스 초기화",
     resetConfirm: "현재 로컬 샌드박스 초안을 초기 템플릿으로 되돌릴까요? 내보내지 않은 편집 내용은 대체됩니다.",
-    aiRequiresSignIn: "로컬 샌드박스는 클라우드 호출 없이 오프라인으로 실행됩니다. 아래 버튼을 눌러 로그인하면 이 맵을 저장하고 AI를 사용할 수 있습니다.",
   },
   legal: {
     termsTitle: "서비스 이용약관",

@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Crosshair,
   ExternalLink,
   FileText,
@@ -59,6 +58,7 @@ import { emitCompletedDecisionGeneration, emitDecisionTaskEvent, type DecisionTa
 import { ProposalReviewDetails } from "./ProposalReviewDetails.js";
 import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { AiPanelHeader, type AiPanelControls } from "./AiPanelHeader.js";
 import {
   buildChatSourcePassages,
   buildMultiTurnChatHistory,
@@ -115,7 +115,7 @@ interface ExecutePromptExtras {
   forceTargetTopicId?: string;
 }
 
-export interface AiChatPanelProps {
+export interface AiChatPanelProps extends AiPanelControls {
   onDecisionTaskEvent?: DecisionTaskEventSink;
   open: boolean;
   openerRef?: React.RefObject<Element | null>;
@@ -133,8 +133,6 @@ export interface AiChatPanelProps {
   onConfigureSources?: () => void;
   readOnly?: boolean;
   embedded?: boolean;
-  mobileSheetHeight?: "half" | "full";
-  onToggleMobileSheetHeight?: () => void;
   onAiStreamingChange?: (streaming: { active: boolean; mode: "full" | "branch" | null }) => void;
   onFocusTopic?: (topicId: string) => void;
   onConsumeQueuedRequest?: () => void;
@@ -143,7 +141,6 @@ export interface AiChatPanelProps {
   onAddProposals?: (items: AiProposalItem[]) => void;
   onAcceptProposal?: (proposalId: string) => void;
   onRejectProposal?: (proposalId: string) => void;
-  onClose: () => void;
 }
 
 function upsertStepList(list: AiExecutionStep[] | undefined, next: AiExecutionStep): AiExecutionStep[] {
@@ -2041,64 +2038,26 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
 
   const content = (
     <>
-      {/* Unified Panel Header */}
-      <div className={`flex h-10 shrink-0 items-center justify-between gap-2 border-b px-3 ${borderCls}`}>
-        <div className="flex min-w-0 items-center gap-1.5">
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--lm-iris)]" />
-          <span className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--lm-text-primary)]">
-            {t.aiChat.title}
-          </span>
-          {readOnly ? (
-            <span
-              title={t.aiChat.readOnlyHint}
-              className="inline-flex shrink-0 items-center rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-px text-[10px] font-medium text-[var(--lm-text-secondary)]"
-            >
-              {t.aiChat.readOnlyBadge}
-            </span>
-          ) : trialRemaining !== null ? (
-            <span className="inline-flex shrink-0 items-center rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-px text-[10.5px] font-medium text-[var(--lm-text-primary)]">
-              {t.aiChat.trialRemaining(trialRemaining)}
-            </span>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          {!readOnly && !isGenerationSeed && !trialExhausted && (
-            <button
-              type="button"
-              disabled={promptBusy}
-              onClick={() => setRegenerateConfirmOpen(true)}
-              aria-label={t.aiChat.regenerate}
-              title={t.aiChat.regenerate}
-              className="inline-grid h-7 w-7 place-items-center rounded-md text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-40 max-md:h-8 max-md:w-8"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-            </button>
-          )}
-          {embedded && onToggleMobileSheetHeight && (
-            <button
-              type="button"
-              onClick={onToggleMobileSheetHeight}
-              aria-label={mobileSheetHeight === "full" ? t.aiChat.sheetHalf : t.aiChat.sheetExpand}
-              title={mobileSheetHeight === "full" ? t.aiChat.sheetHalf : t.aiChat.sheetExpand}
-              className="inline-grid h-8 w-8 place-items-center rounded-md text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] md:hidden"
-            >
-              {mobileSheetHeight === "full" ? (
-                <ChevronDown className="h-4 w-4" />
-              ) : (
-                <ChevronUp className="h-4 w-4" />
-              )}
-            </button>
-          )}
+      <AiPanelHeader
+        readOnly={readOnly}
+        trialRemaining={trialRemaining}
+        mobileSheetHeight={mobileSheetHeight}
+        onToggleMobileSheetHeight={embedded ? onToggleMobileSheetHeight : undefined}
+        onClose={onClose}
+      >
+        {!readOnly && !isGenerationSeed && !trialExhausted && (
           <button
             type="button"
-            aria-label={t.aiChat.closeAria}
-            onClick={onClose}
-            className="inline-grid h-7 w-7 place-items-center rounded-md text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-8 max-md:w-8"
+            disabled={promptBusy}
+            onClick={() => setRegenerateConfirmOpen(true)}
+            aria-label={t.aiChat.regenerate}
+            title={t.aiChat.regenerate}
+            className="inline-grid h-7 w-7 place-items-center rounded-md text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-40 max-md:h-8 max-md:w-8"
           >
-            <X className="h-3.5 w-3.5 max-md:h-4 max-md:w-4" />
+            <RefreshCw className="h-3.5 w-3.5" />
           </button>
-        </div>
-      </div>
+        )}
+      </AiPanelHeader>
 
       {/* Message Stream */}
       <div ref={listRef} onScroll={handleListScroll} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 py-3.5">

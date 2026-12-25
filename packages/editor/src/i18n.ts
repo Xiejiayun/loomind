@@ -376,6 +376,7 @@ const zh: EditorMessages = {
   cmdk: {
     ariaLabel: "全局命令与节点搜索",
     placeholder: "搜索主题、命令，或直接向 AI 提问…",
+    searchPlaceholder: "搜索主题或命令…",
     empty: "未找到匹配结果",
     groupAi: "AI 助手",
     askAi: (query: string) => `问 AI：「${query}」`,
@@ -1477,6 +1478,7 @@ const en: EditorMessages = {
   cmdk: {
     ariaLabel: "Global command palette and topic search",
     placeholder: "Search topics, commands, or ask AI…",
+    searchPlaceholder: "Search topics and commands…",
     empty: "No matching results",
     groupAi: "AI Assistant",
     askAi: (query: string) => `Ask AI: "${query}"`,

@@ -32,7 +32,8 @@ export interface CommandKProps {
   viewportRef?: React.RefObject<HTMLDivElement | null>;
   onOpenFind?: () => void;
   onOpenThemeStudio?: () => void;
-  onOpenAi?: (initialPrompt?: string) => void;
+  onOpenAi?: () => void;
+  onAskAi?: (prompt: string) => void;
 }
 
 export function shouldHandleCommandKShortcut(editorRoot: HTMLElement | null): boolean {
@@ -95,6 +96,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
   onOpenFind,
   onOpenThemeStudio,
   onOpenAi,
+  onAskAi,
 }) => {
   const doc = useMindmapStore((s) => s.doc);
   const dispatch = useMindmapStore((s) => s.dispatch);
@@ -230,7 +232,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
               ref={inputRef}
               value={search}
               onValueChange={setSearch}
-              placeholder={t.cmdk.placeholder}
+              placeholder={onAskAi ? t.cmdk.placeholder : t.cmdk.searchPlaceholder}
               className="h-11 w-full bg-transparent text-[13px] text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] outline-none"
             />
             <kbd className="ml-2 rounded border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--lm-text-secondary)]">
@@ -241,12 +243,12 @@ const CommandKDialog: React.FC<CommandKProps> = ({
           <Command.List className="max-h-80 overflow-y-auto p-1.5 text-[12px]">
             <Command.Empty className="py-6 text-center text-[var(--lm-text-muted)]">{t.cmdk.empty}</Command.Empty>
 
-            {onOpenAi && search.trim() && (
+            {onAskAi && search.trim() && (
               <Command.Group heading={t.cmdk.groupAi} className={headingCls}>
                 <Command.Item
                   value={`ai ask ${search}`}
                   onSelect={() => {
-                    onOpenAi(search.trim());
+                    onAskAi(search.trim());
                     onOpenChange(false);
                   }}
                   className={itemCls}

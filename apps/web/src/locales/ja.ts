@@ -830,14 +830,13 @@ export const ja: WebMessages = {
   },
   sandbox: {
     badge: "ローカルサンドボックス · 端末内保存",
-    localOnlyHint: "下書きはこのブラウザ内にのみ保存され、サーバー通信は一切発生しません",
+    localOnlyHint: "下書きはこのブラウザ内にのみ保存されます",
     saveToCloudBtn: "ログインして保存 & AI を有効化",
     importToWorkspaceBtn: "ワークスペースに保存",
     saveToCloudHint: "このサンドボックス下書きをクラウドへ取り込み、AI を有効化します",
     resetBtn: "リセット",
     resetTitle: "サンドボックスをリセット",
     resetConfirm: "現在のローカル下書きを初期テンプレートに戻しますか？未出力の変更は失われます。",
-    aiRequiresSignIn: "ローカルサンドボックスは完全オフラインで動作します。下のボタンからログインすると、このマップをクラウドへ保存して AI を利用できます。",
   },
   legal: {
     termsTitle: "利用規約",

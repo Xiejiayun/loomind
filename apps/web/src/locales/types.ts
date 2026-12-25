@@ -765,7 +765,6 @@ export interface WebMessages {
     resetBtn: string;
     resetTitle: string;
     resetConfirm: string;
-    aiRequiresSignIn: string;
   };
   legal: {
     termsTitle: string;

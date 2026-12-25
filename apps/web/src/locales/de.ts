@@ -837,7 +837,6 @@ export const de: WebMessages = {
     resetBtn: "Zurücksetzen",
     resetTitle: "Sandbox zurücksetzen",
     resetConfirm: "Lokalen Sandbox-Entwurf auf eine frische Vorlage zurücksetzen? Nicht exportierte Änderungen gehen verloren.",
-    aiRequiresSignIn: "Die lokale Sandbox arbeitet komplett offline. Klicke unten, um dich anzumelden, diese Map zu speichern und KI freizuschalten.",
   },
   legal: {
     termsTitle: "Nutzungsbedingungen",

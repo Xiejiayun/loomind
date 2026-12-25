@@ -230,6 +230,7 @@ export const overrides: DeepPartial<EditorMessages> = {
   cmdk: {
     ariaLabel: "コマンドパレット・トピック検索",
     placeholder: "トピックやコマンドを検索、または AI に質問…",
+    searchPlaceholder: "トピックやコマンドを検索…",
     empty: "一致する結果がありません",
     groupAi: "AI アシスタント",
     askAi: (query) => `AI に質問：「${query}」`,

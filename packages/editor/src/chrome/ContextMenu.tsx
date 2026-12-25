@@ -171,7 +171,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         <>
           <MenuItem
             icon={<Sparkles className="h-3.5 w-3.5 opacity-80" />}
-            label={t.contextMenu.askInChat}
+            label={onRunAiActionForTopic ? t.contextMenu.askInChat : t.cmdk.openAiPanel}
             accent
             isDark={isDark}
             onClick={() => run(() => onOpenAiForTopic(menu.topicId))}

@@ -11,9 +11,19 @@ function App() {
   return (
     <>
       <div style={{ height: "75vh" }}>
-        <MindmapEditor initialDoc={initialDoc} onDocumentChange={setDoc} warnOnUncommittedEdits locale="zh" />
+        <MindmapEditor
+          initialDoc={initialDoc}
+          onDocumentChange={setDoc}
+          warnOnUncommittedEdits
+          locale="zh"
+          aiHandoff={
+            <p style={{ padding: 16 }}>
+              这个示例未连接 AI 服务。<a href="#markdown" style={{ textDecoration: "underline" }}>查看导图的 Markdown</a>
+            </p>
+          }
+        />
       </div>
-      <pre aria-label="Markdown">{exportToMarkdown(doc)}</pre>
+      <pre id="markdown" aria-label="Markdown" tabIndex={-1}>{exportToMarkdown(doc)}</pre>
     </>
   );
 }

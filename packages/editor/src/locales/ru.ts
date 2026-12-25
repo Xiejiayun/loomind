@@ -184,6 +184,8 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   cmdk: {
     placeholder: "Поиск тем, команд или вопрос к ИИ…",
+    searchPlaceholder: "Поиск тем и команд…",
+    openAiPanel: "Открыть чат с ИИ (⌘J)",
     empty: "Ничего не найдено",
     groupAi: "ИИ-ассистент",
     groupTopics: "Перейти к теме",

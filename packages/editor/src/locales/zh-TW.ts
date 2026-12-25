@@ -239,6 +239,7 @@ export const overrides: DeepPartial<EditorMessages> = {
   cmdk: {
     ariaLabel: "全域命令與節點搜尋",
     placeholder: "搜尋主題、命令，或直接向 AI 提問…",
+    searchPlaceholder: "搜尋主題或命令…",
     empty: "找不到符合的結果",
     groupAi: "AI 助手",
     askAi: (query) => `問 AI：「${query}」`,

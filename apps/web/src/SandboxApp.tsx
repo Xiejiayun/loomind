@@ -1,5 +1,5 @@
 import "./editor-styles.css";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ArrowRight, CloudUpload, FileUp, LayoutGrid, RotateCcw, Sparkles } from "lucide-react";
 import {
   getTemplate,
@@ -7,18 +7,12 @@ import {
   MindmapDocumentSchema,
   type MindmapDocument,
 } from "@mindmap/core";
-import {
-  AiClientError,
-  MindmapEditor,
-  type AiChatMessage,
-  type EditorAiRuntime,
-  type LeftPanelMode,
-} from "@mindmap/editor";
+import { MindmapEditor, type LeftPanelMode } from "@mindmap/editor";
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { mapTitle } from "./drafts/shared.js";
 import { importMindmapFileWithWarnings, SUPPORTED_IMPORT_EXTENSIONS } from "./file-import.js";
-import { getWebMessages, useI18n } from "./i18n.js";
+import { useI18n } from "./i18n.js";
 import { navigate } from "./navigation.js";
 import { SANDBOX_DRAFT_KEY, stageTryDocument } from "./try-handoff.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
@@ -52,6 +46,7 @@ export function SandboxApp({
 }) {
   const { t, locale } = useI18n();
   const s = t.sandbox;
+  const saveLabel = signedIn ? s.importToWorkspaceBtn : s.saveToCloudBtn;
   const [adapter] = useState(() => new LocalImmerSyncAdapter(loadSandboxDraft()));
   const [title, setTitle] = useState(() => mapTitle(adapter.getDocument()));
   const [leftPanel, setLeftPanel] = useState<LeftPanelMode>(() =>
@@ -71,7 +66,6 @@ export function SandboxApp({
 
   const hostRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const chatMessagesRef = useRef<AiChatMessage[]>([]);
   const dirty = useRef(false);
 
   const saveDraft = useCallback(() => {
@@ -118,7 +112,7 @@ export function SandboxApp({
 
   const handleSaveToCloud = useCallback(() => {
     saveDraft();
-    if (!stageTryDocument(adapter.getDocument(), chatMessagesRef.current)) {
+    if (!stageTryDocument(adapter.getDocument())) {
       setHandoffFailed(true);
       return;
     }
@@ -129,35 +123,6 @@ export function SandboxApp({
       navigate(`/login?next=${encodeURIComponent(dest)}`);
     }
   }, [adapter, saveDraft, signedIn]);
-
-  const sandboxAiRuntime = useMemo<EditorAiRuntime>(
-    () => ({
-      tier: "free",
-      config: {
-        tier: "free",
-        available: false,
-        requiresLogin: true,
-        isMock: false,
-        providerLabel: "Loomind Cloud",
-        modelLabel: "Sign in required",
-        dailyLimit: 0,
-        remainingToday: 0,
-      },
-      loading: false,
-      onUpgradeToPro: handleSaveToCloud,
-      transport: {
-        async *stream(): AsyncGenerator<never> {
-          yield* [];
-          throw new AiClientError(
-            "AUTH_REQUIRED",
-            getWebMessages(locale).sandbox.aiRequiresSignIn,
-            401,
-          );
-        },
-      },
-    }),
-    [handleSaveToCloud, locale],
-  );
 
   async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -225,10 +190,20 @@ export function SandboxApp({
         locale={locale}
         leftPanel={leftPanel}
         onLeftPanelChange={setLeftPanel}
-        aiRuntime={sandboxAiRuntime}
-        onAiMessagesChange={(msgs) => {
-          chatMessagesRef.current = msgs;
-        }}
+        aiHandoff={
+          <div className="flex min-h-full flex-col items-center justify-center gap-3 px-5 py-6 text-center">
+            <CloudUpload size={28} className="text-[var(--lm-iris)]" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-[var(--lm-text-primary)]">{s.badge}</h2>
+            <p className="text-[13px] leading-5 text-[var(--lm-text-secondary)]">{s.saveToCloudHint}</p>
+            <button
+              type="button"
+              className="mt-1 min-h-11 w-full rounded-xl bg-[var(--lm-button)] px-3 py-2 text-[13px] font-semibold text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)]"
+              onClick={handleSaveToCloud}
+            >
+              {saveLabel}
+            </button>
+          </div>
+        }
         enableVideoPreview
         accountControl={
           <div className="lm-editor-navigation">
@@ -279,7 +254,7 @@ export function SandboxApp({
             >
               <CloudUpload className="@[720px]/navigation:hidden" size={16} aria-hidden="true" />
               <Sparkles className="@max-[720px]/navigation:hidden" size={13} aria-hidden="true" />
-              <span className="@max-[720px]/navigation:sr-only">{signedIn ? s.importToWorkspaceBtn : s.saveToCloudBtn}</span>
+              <span className="@max-[720px]/navigation:sr-only">{saveLabel}</span>
               <ArrowRight className="@max-[720px]/navigation:hidden" size={13} aria-hidden="true" />
             </button>
           </div>

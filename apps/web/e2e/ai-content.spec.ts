@@ -26,6 +26,29 @@ function waitForChatWrite(page: Page) {
     /^\/api\/mindmaps\/[^/]+\/ai-chat$/.test(new URL(response.url()).pathname));
 }
 
+test("the signed-in command palette opens chat and submits the selected AI question once", async ({ page }) => {
+  const prompts: string[] = [];
+  await page.route("**/api/ai/stream", route => {
+    prompts.push(route.request().postDataJSON().prompt);
+    return route.fulfill({ contentType: "text/event-stream", body:
+      'event: done\ndata: {"summary":"Fixture reply","appliedCount":0}\n\n' });
+  });
+  await page.goto("/app");
+  await page.getByRole("button", { name: "Create blank map", exact: true }).click();
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  await chat.getByRole("button", { name: "Close AI panel" }).click();
+  await expect(chat).toBeHidden();
+  await page.getByRole("application").getByRole("treeitem").first().focus();
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: /Global command palette/ });
+  const question = "Plan a research project";
+  await palette.getByRole("combobox").fill(question);
+  await palette.getByRole("option", { name: `Ask AI: "${question}"` }).click();
+  await expect(palette).toBeHidden();
+  await expect(chat.getByText("Fixture reply", { exact: true })).toBeVisible();
+  expect(prompts).toEqual([question]);
+});
+
 test("a fresh AI map skips history reads until the chat panel is reopened", async ({ page }) => {
   const methods: string[] = [];
   const history: unknown[] = [];

@@ -303,6 +303,7 @@ export interface EditorMessages {
   cmdk: {
     ariaLabel: string;
     placeholder: string;
+    searchPlaceholder: string;
     empty: string;
     groupAi: string;
     askAi: (query: string) => string;

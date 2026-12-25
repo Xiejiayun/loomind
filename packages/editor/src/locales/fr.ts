@@ -184,6 +184,8 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   cmdk: {
     placeholder: "Rechercher un thème, une commande ou demander à l'IA…",
+    searchPlaceholder: "Rechercher un thème ou une commande…",
+    openAiPanel: "Ouvrir le chat IA (⌘J)",
     empty: "Aucun résultat",
     groupAi: "Assistant IA",
     groupTopics: "Aller au thème",

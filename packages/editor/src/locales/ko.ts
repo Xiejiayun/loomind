@@ -213,6 +213,7 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   cmdk: {
     placeholder: "토픽, 명령 검색 또는 AI에게 질문…",
+    searchPlaceholder: "토픽과 명령 검색…",
     empty: "일치하는 결과 없음",
     groupAi: "AI 어시스턴트",
     askAi: (query) => `AI에게 묻기: "${query}"`,
