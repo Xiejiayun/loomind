@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerAiRequest } from "../worker/ai-providers.js";
-import { clearSearchCache, searchWithProGateway } from "../worker/ai-search.js";
+import { clearSearchCache, isBareMediaActionQuery, searchMediaWithGrok, searchWithProGateway } from "../worker/ai-search.js";
 
 const env = {
   PRO_LLM_BASE_URL: "https://gateway.example/v1/",
@@ -626,5 +626,98 @@ describe("mandatory Pro gateway search", () => {
     expect(res.researchBrief).toContain("140 CNY");
     // Prose URL must never be promoted into verified sources
     expect(res.sources.some((s) => s.url.includes("unverified-prose.example"))).toBe(false);
+  });
+
+  it("anchors bare chat media-request prompts to the map root/target title instead of searching generic action verbs", async () => {
+    const grokEnv = {
+      ...env,
+      PRO_CRITIC_BASE_URL: "https://grok.example/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+      PRO_IMAGE_SEARCH_REQUIRED: "true",
+    } as Env;
+    const palaceImg = "https://upload.wikimedia.org/wikipedia/commons/a/a7/Forbidden_City_Beijing_Shenwumen_Gate.jpg";
+    const palacePage = "https://en.wikipedia.org/wiki/Forbidden_City";
+    const capturedInputs: Array<{ url: string; input: string; instructions: string }> = [];
+
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { input: string; instructions: string };
+      capturedInputs.push({ url, input: body.input, instructions: body.instructions });
+      if (url === "https://grok.example/v1/responses") {
+        return Response.json({
+          status: "completed",
+          output: [{
+            type: "web_search_call",
+            status: "completed",
+            action: {
+              type: "search",
+              sources: [{ url: palacePage, title: "Forbidden City Beijing", image_url: palaceImg }],
+            },
+          }],
+        });
+      }
+      return Response.json({ status: "completed", output: [call] });
+    }));
+
+    expect(isBareMediaActionQuery("添加三张图片")).toBe(true);
+    expect(isBareMediaActionQuery("add 3 images")).toBe(true);
+    expect(isBareMediaActionQuery("添加三张太和殿的图片")).toBe(false);
+
+    const res = await searchWithProGateway(grokEnv, {
+      tier: "pro",
+      intent: "chat",
+      prompt: "添加三张图片",
+      targetTopicId: "root",
+      locale: "zh",
+      context: {
+        outline: {
+          id: "root",
+          title: "北京故宫：从紫禁城到博物院",
+          children: [
+            { id: "b1", title: "建筑与中轴线" },
+            { id: "b2", title: "珍宝馆与钟表馆" },
+          ],
+        },
+      },
+    }, vi.fn(), signal);
+
+    expect(res.images).toEqual([
+      expect.objectContaining({ imageUrl: palaceImg, title: "Forbidden City Beijing" }),
+    ]);
+    const primaryReq = capturedInputs.find((c) => c.url === "https://gateway.example/v1/responses");
+    const grokReq = capturedInputs.find((c) => c.url === "https://grok.example/v1/responses");
+    expect(primaryReq?.input).toBe("北京故宫：从紫禁城到博物院");
+    expect(grokReq?.input).toContain("北京故宫：从紫禁城到博物院");
+    expect(grokReq?.input).not.toContain("添加三张图片");
+    expect(grokReq?.instructions).toContain("STRICT RELEVANCE RULE");
+    expect(grokReq?.instructions).toContain('{"images":[]}');
+    expect(grokReq?.instructions).toContain("NEVER substitute unrelated");
+  });
+
+  it("skips Grok media search and cache writes on bare action-only queries without map context", async () => {
+    const grokEnv = {
+      ...env,
+      PRO_CRITIC_BASE_URL: "https://grok.example/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    } as Env;
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await searchMediaWithGrok(
+      grokEnv,
+      { query: "添加三张图片", promptDomains: [], entityTokens: [], officialIntent: false },
+      signal,
+    );
+    expect(res).toEqual({ sources: [], images: [], usedXSearch: false, cacheHit: false });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const enRes = await searchMediaWithGrok(
+      grokEnv,
+      { query: "add 3 images", promptDomains: [], entityTokens: [], officialIntent: false },
+      signal,
+    );
+    expect(enRes).toEqual({ sources: [], images: [], usedXSearch: false, cacheHit: false });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

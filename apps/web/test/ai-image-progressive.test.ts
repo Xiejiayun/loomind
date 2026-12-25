@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyProgressiveMediaEnrichment,
+  buildSystemPrompt,
+  pickBestMatchingImageForTarget,
+  resolveLateChatMediaOps,
   type GroundedAiRequest,
   type StreamEmit,
 } from "../worker/ai-providers.js";
@@ -336,5 +339,213 @@ describe("progressive image enrichment", () => {
     expect(timeline).toEqual(["patch", "matcher"]);
     expect((result.enrichedMap as TestMap).root.children?.[0].image?.url).toBe(verifiedImage);
     expect((result.enrichedMap as TestMap).root.image).toBeUndefined();
+  });
+});
+
+describe("chat image matching relevance", () => {
+  const palaceOutline = {
+    id: "root",
+    title: "北京故宫：从紫禁城到博物院",
+    children: [
+      { id: "n-taihe", title: "太和殿与中轴线" },
+      { id: "n-clock", title: "钟表馆与珍宝馆" },
+      { id: "n-museum", title: "故宫博物院历史" },
+    ],
+  };
+
+  it("never falls back to unrelated images[0] in pickBestMatchingImageForTarget when score is 0", () => {
+    const unrelated = [
+      {
+        imageUrl: "https://upload.wikimedia.org/wikipedia/commons/e/e6/Fallingwater_-_Frank_Lloyd_Wright.jpg",
+        sourceUrl: "https://en.wikipedia.org/wiki/Fallingwater",
+        title: "Fallingwater architecture",
+        domain: "upload.wikimedia.org",
+      },
+      {
+        imageUrl: "https://upload.wikimedia.org/wikipedia/commons/e/ea/Van_Gogh_-_Starry_Night.jpg",
+        sourceUrl: "https://en.wikipedia.org/wiki/The_Starry_Night",
+        title: "The Starry Night",
+        domain: "upload.wikimedia.org",
+      },
+    ];
+    expect(
+      pickBestMatchingImageForTarget(unrelated, "北京故宫：从紫禁城到博物院", "添加三张图片"),
+    ).toBeUndefined();
+  });
+
+  it("emits zero setImage ops when pending chat media returns unrelated images even with semantic matcher", async () => {
+    const unrelated = [
+      {
+        imageUrl: "https://upload.wikimedia.org/wikipedia/commons/e/e6/Fallingwater_-_Frank_Lloyd_Wright.jpg",
+        sourceUrl: "https://en.wikipedia.org/wiki/Fallingwater",
+        title: "Fallingwater architecture",
+        domain: "upload.wikimedia.org",
+      },
+      {
+        imageUrl: "https://upload.wikimedia.org/wikipedia/commons/e/ea/Van_Gogh_-_Starry_Night.jpg",
+        sourceUrl: "https://en.wikipedia.org/wiki/The_Starry_Night",
+        title: "The Starry Night",
+        domain: "upload.wikimedia.org",
+      },
+    ];
+    const fetch = vi.fn(async () => emptyMatcherResponse());
+    vi.stubGlobal("fetch", fetch);
+
+    const ops = await resolveLateChatMediaOps(
+      matcherEnv("chat-unrelated"),
+      {
+        prompt: "添加三张图片",
+        targetTopicId: "root",
+        chatMode: "media_request",
+        context: { outline: palaceOutline },
+      },
+      unrelated,
+      new AbortController().signal,
+    );
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(ops).toEqual([]);
+  });
+
+  it("attaches a lexically matching image for a chat media request without invoking the semantic matcher when one image is requested", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const taiheImage = "https://images.example.org/palace/taihe-hall.jpg";
+
+    const ops = await resolveLateChatMediaOps(
+      matcherEnv("chat-lexical"),
+      {
+        prompt: "给太和殿配一张图",
+        targetTopicId: "n-taihe",
+        chatMode: "media_request",
+        context: { outline: palaceOutline },
+      },
+      [
+        {
+          imageUrl: "https://upload.wikimedia.org/wikipedia/commons/e/e6/Fallingwater.jpg",
+          title: "Fallingwater architecture",
+          domain: "upload.wikimedia.org",
+        },
+        {
+          imageUrl: taiheImage,
+          sourceUrl: "https://www.dpm.org.cn/explore/building/236462.html",
+          title: "北京故宫太和殿外景",
+          domain: "images.example.org",
+        },
+      ],
+      new AbortController().signal,
+    );
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(ops).toEqual([
+      {
+        kind: "setImage",
+        targetTopicId: "n-taihe",
+        image: {
+          url: taiheImage,
+          sourceUrl: "https://www.dpm.org.cn/explore/building/236462.html",
+          alt: "北京故宫太和殿外景",
+          pos: "top",
+        },
+      },
+    ]);
+  });
+
+  it("matches cross-language English Forbidden City photos to Chinese map nodes via semantic matcher while ignoring off-topic images", async () => {
+    const forbiddenCityUrl = "https://upload.wikimedia.org/wikipedia/commons/a/a7/Forbidden_City_Beijing_Shenwumen_Gate.jpg";
+    const supremeHarmonyUrl = "https://upload.wikimedia.org/wikipedia/commons/8/84/Hall_of_Supreme_Harmony_Forbidden_City.jpg";
+    const fallingwaterUrl = "https://upload.wikimedia.org/wikipedia/commons/e/e6/Fallingwater.jpg";
+
+    const fetch = vi.fn(async () =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                assignments: [
+                  { path: "0", imageIndex: 0, alt: "北京故宫全景" },
+                  { path: "0-0", imageIndex: 1, alt: "太和殿" },
+                ],
+              }),
+            },
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    const ops = await resolveLateChatMediaOps(
+      matcherEnv("chat-cross-language"),
+      {
+        prompt: "添加三张图片",
+        targetTopicId: "root",
+        chatMode: "media_request",
+        context: { outline: palaceOutline },
+      },
+      [
+        {
+          imageUrl: forbiddenCityUrl,
+          sourceUrl: "https://en.wikipedia.org/wiki/Forbidden_City",
+          title: "Forbidden City Beijing",
+          domain: "upload.wikimedia.org",
+        },
+        {
+          imageUrl: supremeHarmonyUrl,
+          sourceUrl: "https://en.wikipedia.org/wiki/Hall_of_Supreme_Harmony",
+          title: "Hall of Supreme Harmony",
+          domain: "upload.wikimedia.org",
+        },
+        {
+          imageUrl: fallingwaterUrl,
+          sourceUrl: "https://en.wikipedia.org/wiki/Fallingwater",
+          title: "Fallingwater architecture",
+          domain: "upload.wikimedia.org",
+        },
+      ],
+      new AbortController().signal,
+    );
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(ops).toEqual([
+      {
+        kind: "setImage",
+        targetTopicId: "root",
+        image: {
+          url: forbiddenCityUrl,
+          sourceUrl: "https://en.wikipedia.org/wiki/Forbidden_City",
+          alt: "北京故宫全景",
+          pos: "top",
+        },
+      },
+      {
+        kind: "setImage",
+        targetTopicId: "n-taihe",
+        image: {
+          url: supremeHarmonyUrl,
+          sourceUrl: "https://en.wikipedia.org/wiki/Hall_of_Supreme_Harmony",
+          alt: "太和殿",
+          pos: "top",
+        },
+      },
+    ]);
+  });
+
+  it("guides chat turns with verified images to emit multiple setImage ops only for accurately matching nodes", () => {
+    const prompt = buildSystemPrompt({
+      tier: "pro",
+      intent: "chat",
+      prompt: "添加三张图片",
+      targetTopicId: "root",
+      searchResults: [],
+      searchImages: [
+        {
+          imageUrl: "https://upload.wikimedia.org/wikipedia/commons/a/a7/Forbidden_City_Beijing.jpg",
+          title: "Forbidden City Beijing",
+          domain: "upload.wikimedia.org",
+        },
+      ],
+    });
+    expect(prompt).toContain("multiple `setImage` ops");
+    expect(prompt).toContain("omit any off-topic image rather than forcing it");
   });
 });

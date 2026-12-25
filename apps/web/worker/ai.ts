@@ -39,6 +39,13 @@ import {
 const MAX_AI_BODY_BYTES = 256 * 1024;
 /** Maximum single SSE frame characters allowed by client `parseSseStream` (`1,048,576` with safety margin). */
 const MAX_OUTGOING_SSE_FRAME_CHARS = 950_000;
+/**
+ * Bounded grace window before primary chat generation when the user explicitly requests images
+ * (`chatMode === "media_request"`). Allows parallel Grok image search to finish so the primary
+ * model sees verified image URLs and emits accurate multi-node `setImage` ops without saying
+ * "no images available" while a late background image attaches afterwards.
+ */
+export const CHAT_MEDIA_REQUEST_GRACE_MS = 12_000;
 
 function isMissingSchemaError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -1212,6 +1219,7 @@ export async function handleAi(
                 (req.pitchPayload?.intent.groundingMode === "opt_in_web" || searchResult.images.length > 0);
               let mergedSearchSources = searchResult.sources;
               let mergedSearchImages = searchResult.images;
+              let passPendingMediaSearch = !isPitchAiIntent(req.intent) && Boolean(requiredSearch?.pendingMediaSearch);
 
               if (isPitchAiIntent(req.intent)) {
                 if (wantsPitchVisualWebEnrichment && requiredSearch?.pendingMediaSearch) {
@@ -1241,6 +1249,40 @@ export async function handleAi(
                   // Outline / map-only / gap-research turns do not wait on background image search.
                   requiredSearch?.cancelPendingMediaSearch?.();
                 }
+              } else if (
+                req.intent === "chat" &&
+                chatRouted?.chatMode === "media_request" &&
+                requiredSearch?.pendingMediaSearch
+              ) {
+                // When the user explicitly asks to add/find images in chat, wait within a bounded grace
+                // budget for parallel Grok media search BEFORE calling the primary chat model so GPT
+                // sees the verified image URLs, emits accurate multi-node `setImage` ops, and gives an
+                // honest reply instead of claiming no images exist before a late attachment arrives.
+                const mediaOutcome = await optionalWithinBudget(
+                  requiredSearch.pendingMediaSearch,
+                  signal,
+                  CHAT_MEDIA_REQUEST_GRACE_MS,
+                );
+                signal.throwIfAborted();
+                if (mediaOutcome) {
+                  passPendingMediaSearch = false;
+                  if (mediaOutcome.images.length > 0) {
+                    const seenImg = new Set(mergedSearchImages.map((img) => img.imageUrl));
+                    mergedSearchImages = [
+                      ...mergedSearchImages,
+                      ...mediaOutcome.images.filter((img) => !seenImg.has(img.imageUrl)),
+                    ].slice(0, 16);
+                  }
+                  if (mediaOutcome.sources.length > 0) {
+                    const seenSrc = new Set(mergedSearchSources.map((s) => s.url));
+                    mergedSearchSources = [
+                      ...mergedSearchSources,
+                      ...mediaOutcome.sources.filter((s) => !seenSrc.has(s.url)),
+                    ].slice(0, 12);
+                  }
+                }
+                // If timed out before settling, keep `pendingMediaSearch` alive so `runProOpenAiStream`
+                // can still reconcile late-arriving verified relevant images safely.
               }
 
               const providerStartedAt = performance.now();
@@ -1253,7 +1295,7 @@ export async function handleAi(
                     usedWebSearch: searchResult.usedWebSearch,
                     ...(mergedSearchImages.length > 0 ? { searchImages: mergedSearchImages } : {}),
                     ...(searchResult.researchBrief ? { researchBrief: searchResult.researchBrief } : {}),
-                    ...(!isPitchAiIntent(req.intent) && requiredSearch?.pendingMediaSearch
+                    ...(passPendingMediaSearch && requiredSearch?.pendingMediaSearch
                       ? {
                           pendingMediaSearch: requiredSearch.pendingMediaSearch,
                           cancelPendingMediaSearch: requiredSearch.cancelPendingMediaSearch,

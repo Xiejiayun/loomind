@@ -18,7 +18,7 @@ const SEARCH_STREAM_FRAME_BYTES = 2 * 1024 * 1024;
 const SEARCH_CACHE_TTL_MS = 20 * 60 * 1000;
 const SEARCH_CACHE_TTL_SEC = 20 * 60;
 const SEARCH_CACHE_MAX_ENTRIES = 128;
-const SEARCH_CACHE_VERSION = "v1";
+const SEARCH_CACHE_VERSION = "v2";
 const SEARCH_TERMINAL_EVENTS = new Set(["response.completed", "response.failed", "response.incomplete", "error"]);
 const X_SEARCH_TOOLS = new Set(["x_search", "x_keyword_search", "x_semantic_search"]);
 
@@ -532,8 +532,49 @@ function findTopicTitleWithParent(
   return null;
 }
 
+const BARE_MEDIA_ACTION_RE = /^(?:请|麻烦|能不能|可以|再)?(?:帮我|给我|替我|为)?(?:这(?:张|个|幅)?(?:思维)?导图|当前(?:导图|节点|分支|主题)|本图|导图|节点|分支|上面|这里|它们|它)?(?:再)?(?:多|新)?(?:添加|加上|加|插入|配|配上|配几张|加几张|加几幅|找|搜|搜索|获取|补|补充|附|附上|贴|放|展示|提供)?(?:一下|一些|几张|几幅|若干|[一二两三四五六七八九十百\d]+(?:张|幅|个)?)?(?:相关的?|合适的?|高清的?|清晰的?|真实的?|匹配的?|漂亮的?|好看的?)?(?:图片|配图|插图|照片|实拍|画作|图像|示意图|图|封面|海报)(?:吧|吗|呢|呀|哦|啊)?[。？?！!.,\s]*$/iu;
+const BARE_MEDIA_ACTION_EN_RE = /^(?:please\s+)?(?:can\s+you\s+|could\s+you\s+|help\s+me\s+)?(?:add|insert|attach|include|find|search(?:\s+for)?|get|fetch|show|give(?:\s+me)?|put|place)\s+(?:some\s+|a\s+few\s+|more\s+|\d+\s+|one\s+|two\s+|three\s+|four\s+|five\s+)?(?:relevant\s+|related\s+|matching\s+|high[- ]res(?:olution)?\s+|real\s+)?(?:images?|photos?|pictures?|visuals?|illustrations?|diagrams?)(?:\s+(?:to|for|on|into|in)\s+(?:this|the|current|my)?\s*(?:mind\s*map|map|topic|node|nodes|branch|branches|it|them))?[.?!\s]*$/i;
+
+export function isBareMediaActionQuery(raw: string): boolean {
+  const normalized = raw.trim().replace(/\s+/gu, " ");
+  if (!normalized) return true;
+  if (BARE_MEDIA_ACTION_RE.test(normalized) || BARE_MEDIA_ACTION_EN_RE.test(normalized)) {
+    return true;
+  }
+  const stripped = normalized
+    .replace(/(?:请|麻烦|能不能|可以|帮我|给我|替我|为|把|将|给|这(?:张|个|幅)?(?:思维)?导图|当前(?:导图|节点|分支|主题)|本图|导图|节点|分支|添加|加上|插入|配上|配图|插图|图片|照片|实拍|画作|图像|示意图|封面|海报|搜索|查找|寻找|获取|补充|附上|展示|提供|一下|一些|几张|几幅|若干|[一二两三四五六七八九十百\d]+(?:张|幅|个)|相关|合适|高清|清晰|真实|匹配|吧|吗|呢|呀|哦|啊|图|加|配|找|搜)/giu, " ")
+    .replace(/\b(?:please|can|could|you|help|me|add|insert|attach|include|find|search|for|get|fetch|show|give|put|place|some|a|few|more|one|two|three|four|five|relevant|related|matching|high|res|resolution|real|images?|photos?|pictures?|visuals?|illustrations?|diagrams?|to|on|into|in|this|the|current|my|mind|map|mindmap|topic|topics|node|nodes|branch|branches|it|them)\b/gi, " ")
+    .replace(/[\d\s,，.。!！?？:：;；\-_/()（）【】[\]「」《》"'`~]+/gu, "")
+    .trim();
+  return stripped.length === 0;
+}
+
+function findOutlineTopicContext(
+  outline: unknown,
+  targetTopicId?: string,
+): { rootTitle?: string; targetTitle?: string; parentTitle?: string } {
+  if (!outline || typeof outline !== "object" || Array.isArray(outline)) return {};
+  const rootObj = outline as { id?: unknown; title?: unknown; children?: unknown };
+  const rootTitle = typeof rootObj.title === "string" && rootObj.title.trim() ? rootObj.title.trim() : undefined;
+  if (targetTopicId) {
+    const found = findTopicTitleWithParent(outline, targetTopicId);
+    if (found) {
+      return { rootTitle, targetTitle: found.title, parentTitle: found.parentTitle };
+    }
+  }
+  return { rootTitle };
+}
+
+function resolveAnchoredOutlineTitle(req: WorkerAiRequest): string | undefined {
+  const ctx = findOutlineTopicContext(req.context?.outline, req.targetTopicId);
+  if (ctx.targetTitle && ctx.rootTitle && ctx.targetTitle !== ctx.rootTitle) {
+    return `${ctx.rootTitle} ${ctx.targetTitle}`;
+  }
+  return ctx.targetTitle ?? ctx.rootTitle;
+}
+
 function resolveRawSearchText(req: WorkerAiRequest): string {
-  let text = req.prompt;
+  let text = req.prompt.trim();
   if (!text || req.intent === "deepDive") {
     const found = findTopicTitleWithParent(req.context?.outline, req.targetTopicId);
     if (found) {
@@ -543,6 +584,9 @@ function resolveRawSearchText(req: WorkerAiRequest): string {
           : found.title;
       text = text ? `${contextual} ${text}` : contextual;
     }
+  } else if (req.intent === "chat" && isBareMediaActionQuery(text)) {
+    const anchored = resolveAnchoredOutlineTitle(req);
+    if (anchored) text = anchored;
   }
   return text.trim().replace(/\s+/gu, " ").slice(0, 256);
 }
@@ -1032,8 +1076,13 @@ function getGatewaySearchPlan(req: WorkerAiRequest, rewrittenQuery?: string): Se
       pitchTopic = `${pitchTopic} ${branchTitles.join(" ")}`.slice(0, 220);
     }
   }
+  const trimmedRewritten = rewrittenQuery?.trim();
+  const safeRewritten =
+    trimmedRewritten && !(req.intent === "chat" && isBareMediaActionQuery(trimmedRewritten))
+      ? trimmedRewritten
+      : undefined;
   const text = (req.intent === "pitch_research_gap" && pitch?.gapQuery?.gapPrompt) ||
-    rewrittenQuery?.trim() || pitchTopic || resolveRawSearchText(req) || req.confirmedIntentSpec?.topic ||
+    safeRewritten || pitchTopic || resolveRawSearchText(req) || req.confirmedIntentSpec?.topic ||
     (pitch ? pitch.intent.scenario.replaceAll("_", " ") : "mind mapping " + req.intent);
   const query = cleanSearchQuery(text);
   const promptDomains = extractPromptDomains(query);
@@ -1765,6 +1814,11 @@ export async function searchMediaWithGrok(
     mandatory?: boolean;
     bypassCache?: boolean;
     ctx?: Pick<ExecutionContext, "waitUntil">;
+    mapContext?: {
+      rootTitle?: string;
+      targetTitle?: string;
+      branchTitles?: readonly string[];
+    };
   } = {},
 ): Promise<{ sources: SearchSource[]; images: SearchImageResult[]; usedXSearch: boolean; researchBrief?: string; cacheHit?: boolean }> {
   const endpoint = resolveGrokMediaSearchEndpoint(env);
@@ -1773,13 +1827,39 @@ export async function searchMediaWithGrok(
     return { sources: [], images: [], usedXSearch: false, cacheHit: false };
   }
 
+  const trimmedQuery = plan.query.trim();
+  const anchoredFromContext = [options.mapContext?.rootTitle, options.mapContext?.targetTitle]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .filter((v, idx, arr) => arr.indexOf(v) === idx)
+    .join(" ")
+    .trim();
+  const effectiveQuery =
+    trimmedQuery && !isBareMediaActionQuery(trimmedQuery)
+      ? trimmedQuery
+      : anchoredFromContext;
+
+  if (!effectiveQuery || isBareMediaActionQuery(effectiveQuery)) {
+    // Never waste a Grok search or pollute the media cache on an empty/action-only query with no topic.
+    if (options.mandatory) throw new RequiredWebSearchError("INVALID_OUTPUT");
+    return { sources: [], images: [], usedXSearch: false, cacheHit: false };
+  }
+
+  const normalizedCacheQuery = normalizeSearchCacheQuery(effectiveQuery);
   const includeX = Boolean(options.includeXSearch);
-  const canUseCache = !options.bypassCache && !includeX;
+  const branchHints = (options.mapContext?.branchTitles ?? [])
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 6);
+  const canUseCache = !options.bypassCache && !includeX && normalizedCacheQuery.length >= 2 && !isBareMediaActionQuery(normalizedCacheQuery);
   const cacheKey = canUseCache
     ? buildSearchCacheKey("media", [
         endpoint.baseUrl,
         endpoint.model,
-        normalizeSearchCacheQuery(plan.query),
+        normalizedCacheQuery,
+        ...(options.mapContext?.rootTitle?.trim() ? [normalizeSearchCacheQuery(options.mapContext.rootTitle)] : []),
+        ...(options.mapContext?.targetTitle?.trim() && options.mapContext.targetTitle.trim() !== options.mapContext.rootTitle?.trim()
+          ? [normalizeSearchCacheQuery(options.mapContext.targetTitle)]
+          : []),
       ])
     : null;
   if (cacheKey) {
@@ -1791,15 +1871,36 @@ export async function searchMediaWithGrok(
     }
   }
 
+  const contextHintLines: string[] = [];
+  if (options.mapContext?.rootTitle?.trim()) {
+    contextHintLines.push(`Map subject: ${options.mapContext.rootTitle.trim().slice(0, 120)}`);
+  }
+  if (
+    options.mapContext?.targetTitle?.trim() &&
+    options.mapContext.targetTitle.trim() !== options.mapContext.rootTitle?.trim()
+  ) {
+    contextHintLines.push(`Target node: ${options.mapContext.targetTitle.trim().slice(0, 120)}`);
+  }
+  if (branchHints.length > 0) {
+    contextHintLines.push(`Key branches: ${branchHints.join(", ").slice(0, 240)}`);
+  }
+  const searchInput =
+    contextHintLines.length > 0
+      ? `${effectiveQuery}\nContext:\n${contextHintLines.join("\n")}`
+      : effectiveQuery;
+
+  const strictRelevanceRule =
+    "STRICT RELEVANCE RULE: Every returned image MUST directly depict the exact subject, named entities, location, or cultural/geographic context specified in the input (for example, if the subject is Beijing's Forbidden City / 故宫, return only real photographs or diagrams of Beijing's Forbidden City / Palace Museum; cross-language authoritative titles such as English Wikimedia/museum titles for a Chinese topic are welcome when they depict the exact same subject). If no directly relevant verified direct image URLs are found, return {\"images\":[]} — NEVER substitute unrelated generic examples, famous artworks, or foreign landmarks.";
+
   const tools: Array<Record<string, unknown>> = [
     { type: "web_search", enable_image_search: true },
     ...(includeX ? [{ type: "x_search" }] : []),
   ];
   const instructions = includeX
-    ? "Run web_search with image search enabled to find distinct, high-resolution, direct HTTPS image URLs and their source pages covering as many distinct concrete items, entities, artworks, places, diagrams, or examples of this topic as possible (avoid returning multiple crops or copies of the same subject; exclude favicons, icons, logos, or sprites), AND run x_search to capture notable real-time X posts and community reactions. Return concise factual notes with cited source URLs and a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing all verified direct image URLs returned by the tool."
-    : "Run web_search with image search enabled to find distinct, high-resolution, direct HTTPS image URLs and their source pages covering as many distinct concrete items, entities, artworks, places, diagrams, or examples of this topic as possible (avoid returning multiple crops or copies of the same subject; exclude favicons, icons, logos, or sprites). Return a concise JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing all verified direct image URLs returned by the tool.";
+    ? `Run web_search with image search enabled to find distinct, high-resolution, direct HTTPS image URLs and their source pages covering distinct concrete items, entities, artworks, places, or diagrams strictly matching the exact subject in the input (avoid returning multiple crops or copies of the same subject; exclude favicons, icons, logos, or sprites), AND run x_search to capture notable real-time X posts and community reactions. ${strictRelevanceRule} Return concise factual notes with cited source URLs and a JSON object {"images":[{"image_url":"https://...","source_url":"https://...","title":"<exact subject name shown in the image>"}]} listing only verified directly relevant image URLs returned by the tool.`
+    : `Run web_search with image search enabled to find distinct, high-resolution, direct HTTPS image URLs and their source pages covering distinct concrete items, entities, artworks, places, or diagrams strictly matching the exact subject in the input (avoid returning multiple crops or copies of the same subject; exclude favicons, icons, logos, or sprites). ${strictRelevanceRule} Return a concise JSON object {"images":[{"image_url":"https://...","source_url":"https://...","title":"<exact subject name shown in the image>"}]} listing only verified directly relevant image URLs returned by the tool.`;
 
-  const data = await fetchSearchResponse(endpoint, { tools, instructions, input: plan.query }, signal, "web_search");
+  const data = await fetchSearchResponse(endpoint, { tools, instructions, input: searchInput }, signal, "web_search");
   const parsed = parseGrokMediaSearchResponse(data, plan, {
     requireImageSearch: Boolean(options.mandatory),
     includeXSearch: includeX,
@@ -1808,6 +1909,38 @@ export async function searchMediaWithGrok(
     writeSearchCache(localMediaSearchCache, cacheKey, parsed, options.ctx);
   }
   return { ...parsed, cacheHit: false };
+}
+
+function extractOutlineBranchTitles(outline: unknown): string[] {
+  if (!outline || typeof outline !== "object" || Array.isArray(outline)) return [];
+  const rootObj = outline as { children?: unknown };
+  if (!Array.isArray(rootObj.children)) return [];
+  const titles: string[] = [];
+  for (const child of rootObj.children) {
+    if (!child || typeof child !== "object" || Array.isArray(child)) continue;
+    const t = (child as { title?: unknown }).title;
+    if (typeof t === "string" && t.trim()) {
+      titles.push(t.trim().slice(0, 60));
+      if (titles.length >= 6) break;
+    }
+  }
+  return titles;
+}
+
+function buildMediaMapContext(req: WorkerAiRequest): {
+  rootTitle?: string;
+  targetTitle?: string;
+  branchTitles?: string[];
+} | undefined {
+  if (!req.context?.outline) return undefined;
+  const ctx = findOutlineTopicContext(req.context.outline, req.targetTopicId);
+  const branchTitles = extractOutlineBranchTitles(req.context.outline);
+  if (!ctx.rootTitle && !ctx.targetTitle && branchTitles.length === 0) return undefined;
+  return {
+    ...(ctx.rootTitle ? { rootTitle: ctx.rootTitle } : {}),
+    ...(ctx.targetTitle ? { targetTitle: ctx.targetTitle } : {}),
+    ...(branchTitles.length > 0 ? { branchTitles } : {}),
+  };
 }
 
 /**
@@ -1850,6 +1983,8 @@ export async function searchWithProGateway(
   const primaryUsesGrok = primaryEndpoint?.toolMode === "web_search";
   const runGrokParallel = grokEnabled && wantsMediaSearch && (!primaryUsesGrok || includeXSearch);
   const progressiveMedia = runGrokParallel && !mandatoryImageSearch;
+  // Only attach mapContext for chat turns or bare queries so deepDive/generate_map never leak sibling titles
+  const mediaMapContext = req.intent === "chat" ? buildMediaMapContext(req) : undefined;
 
   const runningTitle = progressiveMedia
     ? (isEn ? "Searching the web…" : "正在联网搜索…")
@@ -2124,6 +2259,7 @@ export async function searchWithProGateway(
         mandatory: false,
         bypassCache,
         ctx: options?.ctx,
+        ...(mediaMapContext ? { mapContext: mediaMapContext } : {}),
       }).then((grokRes): MediaSearchOutcome => {
         const outcome: MediaSearchOutcome = {
           sources: grokRes.sources,
@@ -2317,6 +2453,7 @@ export async function searchWithProGateway(
             mandatory: mandatoryImageSearch,
             bypassCache,
             ctx: options?.ctx,
+            ...(mediaMapContext ? { mapContext: mediaMapContext } : {}),
           })
         : Promise.resolve({
             sources: [] as SearchSource[],

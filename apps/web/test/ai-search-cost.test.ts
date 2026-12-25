@@ -2,7 +2,7 @@ import { applyMigrations } from "./fixtures/migrations.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPlatformProxy, type PlatformProxy } from "wrangler";
-import { handleAi, resolveWebSearchDecision } from "../worker/ai.js";
+import { CHAT_MEDIA_REQUEST_GRACE_MS, handleAi, resolveWebSearchDecision } from "../worker/ai.js";
 import { handleAiChat } from "../worker/ai-chat.js";
 import * as knowledge from "../worker/knowledge.js";
 import * as webSearch from "../worker/ai-search.js";
@@ -55,8 +55,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   clearSearchCache();
-  vi.restoreAllMocks();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -750,5 +750,142 @@ describe("intent-aware web search, media gating, and cost optimization", () => {
       dailyLimit: 3,
       remainingToday: 3,
     });
+  });
+
+  it("awaits pendingMediaSearch before primary chat generation on media_request so GPT receives verified images", async () => {
+    vi.spyOn(knowledge, "queryKnowledgeForSubject").mockResolvedValue([]);
+    const palaceImg = "https://upload.wikimedia.org/wikipedia/commons/a/a7/Forbidden_City_Beijing_Shenwumen_Gate.jpg";
+    const palacePage = "https://en.wikipedia.org/wiki/Forbidden_City";
+    let resolvePendingMedia!: (outcome: webSearch.MediaSearchOutcome) => void;
+    const pendingMedia = new Promise<webSearch.MediaSearchOutcome>((resolve) => {
+      resolvePendingMedia = resolve;
+    });
+    const cancelSpy = vi.fn();
+    vi.spyOn(webSearch, "searchWithProGateway").mockImplementation(async () => {
+      setImmediate(() => {
+        resolvePendingMedia({
+          images: [{ imageUrl: palaceImg, sourceUrl: palacePage, title: "Forbidden City Beijing", domain: "upload.wikimedia.org" }],
+          sources: [{ url: palacePage, title: "Forbidden City", domain: "en.wikipedia.org", sourceType: "docs", imageUrl: palaceImg }],
+          usedImageSearch: true,
+          usedXSearch: false,
+          cacheHit: false,
+          durationMs: 20,
+        });
+      });
+      return {
+        sources: [{ url: palacePage, title: "Forbidden City", domain: "en.wikipedia.org", sourceType: "docs" }],
+        images: [],
+        usedWebSearch: true,
+        degraded: false,
+        pendingMediaSearch: pendingMedia,
+        cancelPendingMediaSearch: cancelSpy,
+      };
+    });
+
+    let capturedReq: GroundedAiRequest | undefined;
+    vi.spyOn(provider, "runProOpenAiStream").mockImplementation(async (_env, req, emit) => {
+      capturedReq = req;
+      emit("done", { summary: "已为故宫导图添加配图", appliedCount: 1 });
+    });
+
+    const res = await handleAi(
+      new Request(`${origin}/api/ai/stream`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: "pro",
+          intent: "chat",
+          prompt: "添加三张图片",
+          targetTopicId: "root",
+          locale: "zh",
+          context: {
+            sheetId: "s1",
+            activeTopicId: "root",
+            outline: {
+              id: "root",
+              title: "北京故宫：从紫禁城到博物院",
+              children: [{ id: "b1", title: "建筑与中轴线" }],
+            },
+          },
+        }),
+      }),
+      {
+        ...platform.env,
+        AUTH_ORIGIN: origin,
+        PRO_WEB_SEARCH_REQUIRED: "true",
+        PRO_LLM_BASE_URL: "https://media-grace.test/v1",
+        PRO_LLM_API_KEY: "fixture",
+        PRO_ROUTER_MODEL: undefined,
+      } as Env,
+      "media-grace-user",
+      "/api/ai/stream",
+    );
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("event: done");
+    expect(capturedReq?.chatMode).toBe("media_request");
+    expect(capturedReq?.searchImages).toEqual([
+      expect.objectContaining({ imageUrl: palaceImg, title: "Forbidden City Beijing" }),
+    ]);
+    // Already settled before primary generation -> pendingMediaSearch must NOT be passed again
+    expect(capturedReq?.pendingMediaSearch).toBeUndefined();
+  });
+
+  it("bounds media_request pre-generation wait to CHAT_MEDIA_REQUEST_GRACE_MS and hands off unresolved pendingMediaSearch", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(knowledge, "queryKnowledgeForSubject").mockResolvedValue([]);
+    const pendingMedia = new Promise<webSearch.MediaSearchOutcome>(() => { /* Slow media search */ });
+    const cancelSpy = vi.fn();
+    vi.spyOn(webSearch, "searchWithProGateway").mockResolvedValue({
+      sources: [],
+      images: [],
+      usedWebSearch: true,
+      degraded: false,
+      pendingMediaSearch: pendingMedia,
+      cancelPendingMediaSearch: cancelSpy,
+    });
+
+    let capturedReq: GroundedAiRequest | undefined;
+    const runSpy = vi.spyOn(provider, "runProOpenAiStream").mockImplementation(async (_env, req, emit) => {
+      capturedReq = req;
+      emit("done", { summary: "ok", appliedCount: 0 });
+    });
+
+    const response = await handleAi(
+      new Request(`${origin}/api/ai/stream`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: "pro",
+          intent: "chat",
+          prompt: "添加三张图片",
+          targetTopicId: "root",
+          locale: "zh",
+          context: {
+            sheetId: "s1",
+            activeTopicId: "root",
+            outline: { id: "root", title: "北京故宫：从紫禁城到博物院", children: [] },
+          },
+        }),
+      }),
+      {
+        ...platform.env,
+        AUTH_ORIGIN: origin,
+        PRO_WEB_SEARCH_REQUIRED: "true",
+        PRO_LLM_BASE_URL: "https://media-grace-timeout.test/v1",
+        PRO_LLM_API_KEY: "fixture",
+        PRO_ROUTER_MODEL: undefined,
+      } as Env,
+      "media-grace-timeout-user",
+      "/api/ai/stream",
+    );
+
+    const textPromise = response.text();
+    await vi.advanceTimersByTimeAsync(CHAT_MEDIA_REQUEST_GRACE_MS - 1);
+    expect(runSpy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await textPromise).toContain("event: done");
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(capturedReq?.pendingMediaSearch).toBe(pendingMedia);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 });

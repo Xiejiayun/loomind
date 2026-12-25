@@ -706,7 +706,15 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
       ? ["Personal knowledge continuity: Related notes from the user's own workspace mind maps are provided as background context; weave relevant prior decisions or cross-links where helpful without forcing unrelated topics."]
       : []),
     ...(hasSearchImages
-      ? ["Verified search images are provided: ONLY attach `image` on `addChildren` items or emit a `setImage` op when the image directly and accurately depicts that specific node's subject, using ONLY exact supplied `imageUrl` values (each image used at most once; omit images when none match accurately). NEVER invent or modify image URLs."]
+      ? [
+          ...(req.intent === "chat"
+            ? [
+                "Verified search images are provided: Attach images via `setImage` (you may emit multiple `setImage` ops targeting different matching nodes in the current outline when the user asks for multiple images) or `addChildren` `image` fields ONLY when each image directly and accurately depicts that specific node's subject, using ONLY exact supplied `imageUrl` values (each image used at most once). Verify referenced topic IDs against the current outline; omit any off-topic image rather than forcing it, and if none of the supplied images match accurately, emit NO `setImage` ops and tell the user clearly. NEVER invent or modify image URLs.",
+              ]
+            : [
+                "Verified search images are provided: ONLY attach `image` on `addChildren` items or emit a `setImage` op when the image directly and accurately depicts that specific node's subject, using ONLY exact supplied `imageUrl` values (each image used at most once; omit images when none match accurately). NEVER invent or modify image URLs.",
+              ]),
+        ]
       : ["Do not emit `setImage` or `image` fields unless exact verified image URLs were supplied."]),
   ].join("\n");
 }
@@ -2299,15 +2307,103 @@ function findTopicTitleById(outline: unknown, targetTopicId: string): string | u
   return undefined;
 }
 
-function pickBestMatchingImageForTarget(
+const CHAT_MEDIA_REQUEST_HINT_RE =
+  /(?:图|图片|配图|照片|插图|示意图|架构图|截图|海报|封面|\b(?:image|images|photo|photos|picture|pictures|visual|visuals|diagram|illustration)\b)/i;
+
+const CHAT_NO_IMAGE_REPLY_RE =
+  /(?:(?:没有|暂无|未能|无法|找不到|未找到|未提供|尚未提供|缺少)[^。\n]{0,20}(?:图片|配图|插图|照片|直链|图源)|(?:还没有|暂未|未能)(?:添加|插入|附上|配)(?:任何)?(?:图片|配图|插图|照片)|\b(?:no\s+(?:verified\s+|matching\s+|relevant\s+|usable\s+)?(?:image|images|photo|photos|picture|pictures)|could\s+not\s+find\s+(?:any\s+)?(?:matching\s+|relevant\s+)?(?:image|images|photo|photos))\b)/i;
+
+function extractRequestedImageCount(prompt: string): number {
+  const digitMatch = prompt.match(/(?:添加|插入|配|找|加|生成|放|来|给|add|insert|attach|find|get|include)\s*([1-6])\s*(?:张|幅|个)?\s*(?:图|图片|配图|照片|插图|images?|photos?|pictures?|visuals?)/i);
+  if (digitMatch) {
+    const n = Number.parseInt(digitMatch[1], 10);
+    if (Number.isInteger(n) && n >= 1) return Math.min(n, 6);
+  }
+  const cjkNumMap: Record<string, number> = { 一: 1, 两: 2, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
+  const cjkMatch = prompt.match(/([一两二三四五六])\s*(?:张|幅)\s*(?:图|图片|配图|照片|插图)/);
+  if (cjkMatch && cjkNumMap[cjkMatch[1]]) {
+    return cjkNumMap[cjkMatch[1]];
+  }
+  if (/(?:几张|多张|一些|several|multiple|some|a\s+few)\s*(?:图|图片|配图|照片|插图|images?|photos?|pictures?)/i.test(prompt)) {
+    return 3;
+  }
+  return 1;
+}
+
+interface OutlineTopicCandidate {
+  topicId: string;
+  candidate: MapImageCandidateNode;
+}
+
+function collectOutlineTopicCandidates(
+  outline: unknown,
+  targetTopicId?: string,
+  targetTitle?: string,
+): OutlineTopicCandidate[] {
+  const out: OutlineTopicCandidate[] = [];
+  const seenIds = new Set<string>();
+  const walk = (node: unknown, path: string, depth: number, parentTitle?: string) => {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return;
+    const obj = node as Record<string, unknown>;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : "";
+    const title = typeof obj.title === "string" ? obj.title.trim() : "";
+    const subtitle = typeof obj.subtitle === "string" && obj.subtitle.trim() ? obj.subtitle.trim() : undefined;
+    const validChildren = Array.isArray(obj.children)
+      ? obj.children.filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object" && !Array.isArray(c)))
+      : [];
+    const citationUrls = extractNodeCitationUrls(obj);
+    if (id && title && !seenIds.has(id)) {
+      seenIds.add(id);
+      out.push({
+        topicId: id,
+        candidate: {
+          path,
+          depth,
+          title,
+          ...(subtitle ? { subtitle } : {}),
+          ...(parentTitle ? { parentTitle } : {}),
+          isLeaf: validChildren.length === 0,
+          ...(citationUrls.length > 0 ? { citationUrls } : {}),
+          node: obj,
+        },
+      });
+    }
+    for (let i = 0; i < validChildren.length; i++) {
+      walk(validChildren[i], `${path}-${i}`, depth + 1, title || parentTitle);
+    }
+  };
+  if (outline && typeof outline === "object") {
+    walk(outline, "0", 0);
+  }
+  if (out.length === 0 && targetTopicId && targetTitle?.trim()) {
+    const cleanTitle = targetTitle.trim();
+    out.push({
+      topicId: targetTopicId,
+      candidate: {
+        path: "0",
+        depth: 0,
+        title: cleanTitle,
+        isLeaf: true,
+        node: { id: targetTopicId, title: cleanTitle },
+      },
+    });
+  }
+  return out;
+}
+
+/**
+ * Selects the single highest-scoring lexically matching image for a target topic.
+ * Never falls back to an unrelated `images[0]` when `bestScore === 0`.
+ */
+export function pickBestMatchingImageForTarget(
   images: readonly SearchImageResult[],
   targetTitle: string | undefined,
   prompt: string,
-  allowUnmatchedFallback: boolean,
 ): SearchImageResult | undefined {
   if (images.length === 0) return undefined;
   const queryText = `${targetTitle ?? ""} ${prompt}`.trim();
   const queryTokens = tokenizeForImageMatch(queryText);
+  if (queryTokens.size === 0) return undefined;
   let bestImg: SearchImageResult | undefined;
   let bestScore = 0;
   for (const img of images) {
@@ -2323,8 +2419,123 @@ function pickBestMatchingImageForTarget(
       bestImg = img;
     }
   }
-  if (bestImg) return bestImg;
-  return allowUnmatchedFallback ? images[0] : undefined;
+  return bestScore > 0 ? bestImg : undefined;
+}
+
+/**
+ * Resolves verified `setImage` ops for a chat turn when `pendingMediaSearch` finishes after
+ * the primary chat model reply. Requires direct lexical match or semantic matcher verification
+ * (supporting cross-language matches such as English Wikimedia titles for Chinese nodes) and
+ * NEVER blindly attaches an unrelated fallback image.
+ */
+export async function resolveLateChatMediaOps(
+  env: Env | undefined,
+  req: Pick<GroundedAiRequest, "prompt" | "targetTopicId" | "context" | "chatMode">,
+  images: readonly SearchImageResult[],
+  signal: AbortSignal,
+): Promise<Array<{
+  kind: "setImage";
+  targetTopicId: string;
+  image: { url: string; sourceUrl?: string; alt?: string; pos: "top" };
+}>> {
+  const dedupedImages = mergeSearchImages(images);
+  if (dedupedImages.length === 0) return [];
+
+  const targetTitle = req.targetTopicId ? findTopicTitleById(req.context?.outline, req.targetTopicId) : undefined;
+  const maxAttachments = Math.min(extractRequestedImageCount(req.prompt), dedupedImages.length);
+  const outlineCandidates = collectOutlineTopicCandidates(req.context?.outline, req.targetTopicId, targetTitle);
+  const byPath = new Map(outlineCandidates.map((item) => [item.candidate.path, item]));
+
+  const ops: Array<{
+    kind: "setImage";
+    targetTopicId: string;
+    image: { url: string; sourceUrl?: string; alt?: string; pos: "top" };
+  }> = [];
+  const usedTopicIds = new Set<string>();
+  const usedUrls = new Set<string>();
+  const usedSubjects = new Set<string>();
+
+  const pushOp = (topicId: string, img: SearchImageResult) => {
+    if (ops.length >= maxAttachments) return;
+    const urlKey = normalizeImageDedupeKey(img.imageUrl);
+    const subjectKey = normalizeImageSubjectKey(img);
+    if (!topicId || usedTopicIds.has(topicId) || usedUrls.has(urlKey) || usedSubjects.has(subjectKey)) return;
+    usedTopicIds.add(topicId);
+    usedUrls.add(urlKey);
+    usedSubjects.add(subjectKey);
+    ops.push({
+      kind: "setImage",
+      targetTopicId: topicId,
+      image: {
+        url: img.imageUrl,
+        ...(img.sourceUrl ? { sourceUrl: img.sourceUrl } : {}),
+        ...(img.title && !/^img[-_\s]?\d+$/i.test(img.title) ? { alt: img.title.slice(0, 120) } : {}),
+        pos: "top",
+      },
+    });
+  };
+
+  // 1. Direct lexical match on the target node / prompt first (fast, $0).
+  if (req.targetTopicId) {
+    const lexicalHero = pickBestMatchingImageForTarget(dedupedImages, targetTitle, req.prompt);
+    if (lexicalHero) {
+      pushOp(req.targetTopicId, lexicalHero);
+    }
+  }
+
+  // 2. If user asked for more images (or target had no lexical match, e.g. cross-language CJK map
+  //    with English Wikimedia titles), try deterministic outline matching followed by the fast
+  //    semantic matcher which supports cross-language matching and strictly rejects off-topic images.
+  const remainingImages = () =>
+    dedupedImages.filter(
+      (img) =>
+        !usedUrls.has(normalizeImageDedupeKey(img.imageUrl)) &&
+        !usedSubjects.has(normalizeImageSubjectKey(img)),
+    );
+  const remainingCandidates = () =>
+    outlineCandidates
+      .filter((item) => !usedTopicIds.has(item.topicId))
+      .map((item) => item.candidate);
+
+  if (ops.length < maxAttachments && outlineCandidates.length > 0) {
+    const det = matchImagesToMapNodesHeuristically(remainingCandidates(), remainingImages(), maxAttachments - ops.length);
+    for (const [path, img] of det) {
+      const entry = byPath.get(path);
+      if (entry) pushOp(entry.topicId, img);
+    }
+  }
+
+  if (ops.length < maxAttachments && env && remainingImages().length > 0) {
+    const semanticCandidates = remainingCandidates();
+    if (semanticCandidates.length === 0 && req.targetTopicId && !usedTopicIds.has(req.targetTopicId)) {
+      const fallbackTitle = targetTitle || req.prompt.trim().slice(0, 120);
+      if (fallbackTitle) {
+        const synthetic: OutlineTopicCandidate = {
+          topicId: req.targetTopicId,
+          candidate: {
+            path: "0",
+            depth: 0,
+            title: fallbackTitle,
+            isLeaf: true,
+            node: { id: req.targetTopicId, title: fallbackTitle },
+          },
+        };
+        byPath.set("0", synthetic);
+        semanticCandidates.push(synthetic.candidate);
+      }
+    }
+    if (semanticCandidates.length > 0) {
+      const outcome = await resolveImageAssignmentsWithFastModel(env, semanticCandidates, remainingImages(), signal);
+      if (outcome && outcome.assignments.size > 0) {
+        for (const [path, img] of outcome.assignments) {
+          const entry = byPath.get(path);
+          if (entry) pushOp(entry.topicId, img);
+        }
+      }
+    }
+  }
+
+  return ops;
 }
 
 /**
@@ -3133,41 +3344,41 @@ async function consumeTextTokenStream(
   if (req.pendingMediaSearch && req.intent === "chat") {
     // Allow an in-flight background image search a brief grace window in chat turns so
     // discovered images still surface in the chat gallery without stalling fast replies.
-    const wantsImages = /(?:图|图片|配图|照片|插图|示意图|架构图|截图|海报|封面|\b(?:image|images|photo|photos|picture|pictures|visual|visuals|diagram|illustration)\b)/i.test(req.prompt);
+    const wantsImages = req.chatMode === "media_request" || CHAT_MEDIA_REQUEST_HINT_RE.test(req.prompt);
     const graceSignal = wantsImages
       ? lifetime.signal
       : AbortSignal.any([lifetime.signal, AbortSignal.timeout(CHAT_MEDIA_GRACE_MS)]);
     try {
       const media = await abortable(req.pendingMediaSearch, graceSignal);
       lifetime.signal.throwIfAborted();
-      const targetTitle = req.targetTopicId ? findTopicTitleById(req.context?.outline, req.targetTopicId) : undefined;
-      const heroImage = pickBestMatchingImageForTarget(media.images, targetTitle, req.prompt, wantsImages);
       const alreadyAttachedImage = allPrimaryOps.some(
         (op) =>
           op.kind === "setImage" ||
           (op.kind === "addChildren" && op.items.some((item) => Boolean(item.image))),
       );
-      if (wantsImages && heroImage && !alreadyAttachedImage && req.targetTopicId) {
-        const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
-        const imgOp = {
-          kind: "setImage",
-          targetTopicId: req.targetTopicId,
-          image: {
-            url: heroImage.imageUrl,
-            ...(heroImage.sourceUrl ? { sourceUrl: heroImage.sourceUrl } : {}),
-            ...(heroImage.title ? { alt: heroImage.title.slice(0, 120) } : {}),
-            pos: "top",
-          },
-        };
-        emit("commands", { ops: [imgOp] });
-        extraApplied += 1;
-        emit("step", {
-          id: "media-enrich",
-          phase: "execute",
-          status: "done",
-          count: 1,
-          title: isEn ? "Added image to topic" : "已为节点添加图片",
-        });
+      if (wantsImages && !alreadyAttachedImage && media.images.length > 0) {
+        const lateImageOps = await resolveLateChatMediaOps(env, req, media.images, lifetime.signal);
+        if (lateImageOps.length > 0) {
+          const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+          emit("commands", { ops: lateImageOps });
+          extraApplied += lateImageOps.length;
+          emit("step", {
+            id: "media-enrich",
+            phase: "execute",
+            status: "done",
+            count: lateImageOps.length,
+            title: isEn
+              ? (lateImageOps.length === 1 ? "Added image to topic" : `Added ${lateImageOps.length} images to topics`)
+              : (lateImageOps.length === 1 ? "已为节点添加图片" : `已为 ${lateImageOps.length} 个节点添加图片`),
+          });
+          if (CHAT_NO_IMAGE_REPLY_RE.test(finalMessage)) {
+            const updateNote = isEn
+              ? `\n\nUpdate: Found and attached ${lateImageOps.length} verified image${lateImageOps.length === 1 ? "" : "s"} to matching topic${lateImageOps.length === 1 ? "" : "s"}.`
+              : `\n\n补充更新：已找到并为匹配节点添加了 ${lateImageOps.length} 张经过验证的配图。`;
+            emit("message_delta", { delta: updateNote });
+            finalMessage = `${finalMessage}${updateNote}`;
+          }
+        }
       }
     } catch {
       if (lifetime.signal.aborted) throw lifetime.signal.reason;
@@ -3180,7 +3391,7 @@ async function consumeTextTokenStream(
       lifetime.signal.throwIfAborted();
       const targetTitle = findTopicTitleById(req.context?.outline, req.targetTopicId);
       // Only auto-attach an image on non-chat shortcuts when it actually matches the target node's subject.
-      const heroImage = pickBestMatchingImageForTarget(media.images, targetTitle, req.prompt, false);
+      const heroImage = pickBestMatchingImageForTarget(media.images, targetTitle, req.prompt);
       const alreadyAttachedImage = allPrimaryOps.some(
         (op) =>
           op.kind === "setImage" ||

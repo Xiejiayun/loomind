@@ -8,6 +8,7 @@ import {
   buildDeterministicIntentSpec,
   routeChatIntent,
   routeGenerateMapIntent,
+  shouldSkipChatRouterModel,
 } from "../worker/ai-intent-router.js";
 import {
   buildSystemPrompt,
@@ -1088,6 +1089,136 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(routed.searchQuery).toContain("Cloudflare D1 read replication");
     expect(routed.searchAngles).toHaveLength(2);
     expect(routed.needsMediaSearch).toBe(false);
+  });
+
+  it("anchors generic chat media_request prompts onto the map topic, preserves sub-subjects & self-contained queries, and routes contextual image requests through the router model", async () => {
+    const palaceOutline = {
+      id: "root",
+      title: "北京故宫：从紫禁城到博物院",
+      children: [
+        { id: "n-arch", title: "中轴线建筑群" },
+        { id: "n-clock", title: "珍宝馆与钟表馆" },
+      ],
+    };
+
+    // 1) Bare Chinese media requests anchor cleanly to the root title without action-word noise
+    for (const prompt of ["添加三张图片", "添加三张给图片", "给这张导图配几张图", "给主要节点配几张高清实景图"]) {
+      const req: WorkerAiRequest = {
+        tier: "pro",
+        intent: "chat",
+        prompt,
+        targetTopicId: "root",
+        locale: "zh",
+        context: { sheetId: "s1", activeTopicId: "root", outline: palaceOutline },
+      };
+      const route = buildDeterministicChatRoute(req);
+      expect(route.chatMode, prompt).toBe("media_request");
+      expect(route.needsMediaSearch, prompt).toBe(true);
+      expect(route.searchQuery, prompt).toBe("北京故宫：从紫禁城到博物院");
+      expect(shouldSkipChatRouterModel(req, route), prompt).toBe(false);
+    }
+
+    // 2) Specific requested sub-subjects preserve both the map topic and the sub-subjects
+    const subSubjectReq: WorkerAiRequest = {
+      tier: "pro",
+      intent: "chat",
+      prompt: "添加太和殿和钟表馆的图片",
+      targetTopicId: "root",
+      locale: "zh",
+      context: { sheetId: "s1", activeTopicId: "root", outline: palaceOutline },
+    };
+    const subSubjectRoute = buildDeterministicChatRoute(subSubjectReq);
+    expect(subSubjectRoute.chatMode).toBe("media_request");
+    expect(subSubjectRoute.searchQuery).toBe("北京故宫：从紫禁城到博物院 太和殿 钟表馆");
+    expect(shouldSkipChatRouterModel(subSubjectReq, subSubjectRoute)).toBe(false);
+
+    // Selected child node also anchors to root + target topic when prompt has no subject
+    const childFocusReq: WorkerAiRequest = {
+      tier: "pro",
+      intent: "chat",
+      prompt: "添加三张图片",
+      targetTopicId: "n-arch",
+      locale: "zh",
+      context: { sheetId: "s1", activeTopicId: "n-arch", outline: palaceOutline },
+    };
+    const childFocusRoute = buildDeterministicChatRoute(childFocusReq);
+    expect(childFocusRoute.chatMode).toBe("media_request");
+    expect(childFocusRoute.searchQuery).toBe("北京故宫：从紫禁城到博物院 中轴线建筑群");
+
+    // 3) English equivalent anchors cleanly onto the English map topic
+    const englishReq: WorkerAiRequest = {
+      tier: "pro",
+      intent: "chat",
+      prompt: "add 3 images",
+      targetTopicId: "root",
+      locale: "en",
+      context: {
+        sheetId: "s1",
+        activeTopicId: "root",
+        outline: { id: "root", title: "Forbidden City Beijing", children: [] },
+      },
+    };
+    const englishRoute = buildDeterministicChatRoute(englishReq);
+    expect(englishRoute.chatMode).toBe("media_request");
+    expect(englishRoute.needsMediaSearch).toBe(true);
+    expect(englishRoute.searchQuery).toBe("Forbidden City Beijing");
+    expect(shouldSkipChatRouterModel(englishReq, englishRoute)).toBe(false);
+
+    // 4) Self-contained media query keeps its explicit subject cleanly and preserves fast-path skip
+    const selfContainedReq: WorkerAiRequest = {
+      tier: "pro",
+      intent: "chat",
+      prompt: "给我找几张梵高星月夜的高清图片",
+      targetTopicId: "root",
+      locale: "zh",
+      context: { sheetId: "s1", activeTopicId: "root", outline: palaceOutline },
+    };
+    const selfContainedRoute = buildDeterministicChatRoute(selfContainedReq);
+    expect(selfContainedRoute.chatMode).toBe("media_request");
+    expect(selfContainedRoute.needsMediaSearch).toBe(true);
+    expect(selfContainedRoute.searchQuery).toBe("梵高星月夜");
+    expect(shouldSkipChatRouterModel(selfContainedReq, selfContainedRoute)).toBe(true);
+
+    // 5) routeChatIntent invokes PRO_ROUTER_MODEL for contextual media_request when configured
+    clearProviderCapabilityCache();
+    const routerFetch = vi.fn(async () =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                chatMode: "media_request",
+                searchQuery: "北京故宫 太和殿 午门 角楼 实景",
+                needsMediaSearch: true,
+                preferCriticSpecialist: false,
+              }),
+            },
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", routerFetch);
+    const routedMedia = await routeChatIntent(
+      {
+        ...platform.env,
+        PRO_LLM_BASE_URL: "https://gateway.test/v1",
+        PRO_LLM_API_KEY: "key",
+        PRO_ROUTER_MODEL: "gemini-4-neon",
+      } as unknown as Env,
+      {
+        tier: "pro",
+        intent: "chat",
+        prompt: "添加三张图片",
+        targetTopicId: "root",
+        locale: "zh",
+        context: { sheetId: "s1", activeTopicId: "root", outline: palaceOutline },
+      },
+      new AbortController().signal,
+    );
+    expect(routerFetch).toHaveBeenCalledTimes(1);
+    expect(routedMedia.routerUsedModel).toBe(true);
+    expect(routedMedia.chatMode).toBe("media_request");
+    expect(routedMedia.searchQuery).toBe("北京故宫 太和殿 午门 角楼 实景");
   });
 
   it("streams incremental chat message_delta frames, strips fabricated citations/images, supports chat Council pass, routes critique chat to PRO_CRITIC_MODEL, and falls back on plain prose Q&A", async () => {
