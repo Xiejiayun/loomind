@@ -2060,14 +2060,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
       </AiPanelHeader>
 
       {/* Message Stream */}
-      <div ref={listRef} onScroll={handleListScroll} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 py-3.5">
+      <div ref={listRef} onScroll={handleListScroll} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 py-3.5 max-md:landscape:py-0.5">
         {messages.length === 0 ? (
           <div
             className={`flex min-h-full flex-col justify-center ${
               readOnly || !isSingleTopicSheet ? "items-center text-center" : ""
             }`}
           >
-            <div className="mb-3 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] text-[var(--lm-iris)]">
+            <div className="mb-3 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] text-[var(--lm-iris)] max-md:landscape:hidden">
               <Sparkles className="h-4 w-4" />
             </div>
             <p className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--lm-text-primary)]">
@@ -2183,7 +2183,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
 
       {/* Composer Footer (hidden in readOnly viewer mode) */}
       {!readOnly && (
-        <div className={`shrink-0 space-y-2 border-t p-2.5 ${borderCls}`}>
+        <div className={`shrink-0 space-y-2 border-t p-2.5 max-md:shrink max-md:overflow-y-auto max-md:landscape:py-1 ${borderCls}`}>
           {showSourceRestoreAlert && (
             <p
               role="alert"
@@ -2259,7 +2259,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
               <div className="rounded-xl border border-[var(--lm-border-strong)]/70 bg-[var(--lm-bg-canvas)] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition focus-within:border-[var(--lm-iris-border)] focus-within:ring-2 focus-within:ring-[var(--lm-iris-soft)]">
                 {/* Single-row Topic Context Header (only when editing an existing map with a node selected) */}
                 {!isGenerationSeed && activeTopicTitle && (
-                  <div className="flex flex-nowrap items-center justify-between gap-1.5 rounded-t-[11px] border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-sidebar)]/60 px-2 py-1.5">
+                  <div className="flex flex-nowrap items-center justify-between gap-1.5 rounded-t-[11px] border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-sidebar)]/60 px-2 py-1.5 max-md:landscape:py-0.5">
                     <div className="flex min-w-0 flex-1 items-center">
                       <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-[var(--lm-iris-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--lm-text-primary)]">
                         <span className="truncate">
@@ -2316,7 +2316,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
                 )}
 
                 {/* Input Textarea */}
-                <div className="px-2.5 pb-1 pt-2">
+                <div className="px-2.5 pb-1 pt-2 max-md:landscape:py-0.5">
                   <textarea
                     ref={inputRef}
                     aria-busy={restoringContext}
@@ -2343,12 +2343,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
                           ? formatTopicPlaceholder(activeTopicTitle, t.aiChat.inputPlaceholderTopic)
                           : t.aiChat.inputPlaceholderFull
                     }
-                    className="block w-full resize-none bg-transparent text-[12.5px] leading-relaxed text-[var(--lm-text-primary)] outline-none placeholder:text-[var(--lm-text-muted)] max-md:text-[16px]"
+                    className="block w-full resize-none bg-transparent text-[12.5px] leading-relaxed text-[var(--lm-text-primary)] outline-none placeholder:text-[var(--lm-text-muted)] max-md:text-[16px] max-md:landscape:h-[1lh]"
                   />
                 </div>
 
                 {/* Integrated Bottom Toolbar */}
-                <div className="flex items-end justify-between gap-1.5 px-2 pb-2 pt-0.5">
+                <div className="flex items-end justify-between gap-1.5 px-2 pb-2 pt-0.5 max-md:landscape:pb-1">
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     {onConfigureSources && (
                       <button
