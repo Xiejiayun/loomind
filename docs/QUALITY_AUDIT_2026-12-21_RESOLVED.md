@@ -1,12 +1,12 @@
 # 主线质量审核 · 已解决问题（2026-12-21 起）
 
-截至 2026-12-25（北京时间），从 `e0061eb` 到 [`6d3c364`](https://github.com/Xiejiayun/loomind/commit/6d3c364d284348673c2a9b584ff83de3ecfb54b0)，本轮审核已合入 **58 个 PR**，其中 **55 项修复：39 项产品修复逐项上线并核验，16 项测试与工具修复不触发发布**。另 3 个 PR 是报告更新（#382、#396、#398）。同期独立的 [#400](https://github.com/Xiejiayun/loomind/pull/400) 包含在验证基线中，不计为本轮成果。
+截至 2026-12-26（北京时间），从 `e0061eb` 到 [`bbec664`](https://github.com/Xiejiayun/loomind/commit/bbec664f3c6120433df968cc170a9be40a45d88b)，本轮审核已合入 **60 个 PR**，其中 **56 项修复：40 项产品修复逐项上线并核验，16 项测试与工具修复不触发发布**。另 4 个 PR 是报告更新（#382、#396、#398、#402）。同期独立的 [#400](https://github.com/Xiejiayun/loomind/pull/400) 包含在验证基线中，不计为本轮成果。
 
-合并 #401 后重新同步 `main`，[全量 E2E](https://github.com/Xiejiayun/loomind/actions/runs/51720736797) 首轮 **747 通过、0 失败、23 项按设计跳过**。本次已覆盖聊天面板迟到时的主题输入。另行复现的沙盒 AI 提示与失败消息转存问题仍列在[未关闭清单](QUALITY_AUDIT_2026-12-21_OPEN.md)。
+合并 #403 后重新同步 `main`，[全量 E2E](https://github.com/Xiejiayun/loomind/actions/runs/51910633906) 首轮 **755 通过、0 失败、23 项按设计跳过**。沙盒转存不再带入失败对话。另行复现的手机半屏面板遮挡导图问题列在[未关闭清单](QUALITY_AUDIT_2026-12-21_OPEN.md)。
 
 ## 分级与范围
 
-按独立根因计数，只把修复已合入 `main` 的问题计为已解决。已解决 P1 共 15 项，P2 共 39 项，P3 共 1 项；其中产品修复分别为 15、23、1 项。
+按独立根因计数，只把修复已合入 `main` 的问题计为已解决。已解决 P1 共 15 项，P2 共 40 项，P3 共 1 项；其中产品修复分别为 15、24、1 项。
 
 | 级别 | 判断依据 |
 | --- | --- |
@@ -139,6 +139,15 @@
 - **批准与发布。** 2026-12-25 用户单独确认合并并上线 #397，`production` 当时无必需审核人。本次授权只覆盖该修复。北京时间 10:43 squash 合入 [`e6a2e5b67b68aa8a8fa6a413141275e0b6aaa1e5`](https://github.com/Xiejiayun/loomind/commit/e6a2e5b67b68aa8a8fa6a413141275e0b6aaa1e5)，文件树与受测提交相同。[生产工作流](https://github.com/Xiejiayun/loomind/actions/runs/51711423289)首轮通过复用 CI、构建与主线复核、D1 恢复点与迁移、域名及 API 检查。10:48 确认 Worker `0005f86e-3f52-4034-90c9-8bd1d5000feb` 占当时 100% 流量，前版为首批末次发布版本。
 - **上线复核。** 新游客上下文验证首页、会话、面板迟到时主题焦点和完整标题、重开面板、刷新及工作表按键。Chromium / WebKit 分别用时 2,087 / 4,931 ms，各只有两次会话 GET。游客没有聊天输入框，真实输入框由本地 Worker/D1 场景覆盖；未在生产调用模型或写入导图。
 
+## 单独批准的 P2 · 沙盒错误提示试用耗尽并转存失败对话
+
+- **复现。** 打开沙盒 AI 面板，未使用就提示试用耗尽、离开后丢稿，已登录用户也看到登录提示。主题快捷操作、命令搜索及 Pitch 还提供不可执行的 AI 指令。在 `9397c39` 的本地 Worker/D1 上，主动保存后除一次导图 PUT 外还发出一次聊天 POST，重开可见指令和失败回复。未发现未经点击上传的证据。
+- **修复。** [#403](https://github.com/Xiejiayun/loomind/pull/403) 移除只会拒绝请求的沙盒服务。可编辑的沙盒用 `aiHandoff` 区分游客登录和已登录用户保存，只转存导图。保留旧暂存聊天的兼容读取、命令搜索、只读历史和普通工作区 AI。
+- **合并前。** 新增三个沙盒场景在 `6d3c364` 双端 6/6 复现。修复后本地 Worker/D1 各写入一次导图、零次聊天，刷新前后历史为空。相关浏览器回归 150/150；十种语言、两种身份和两种引擎检查窄屏保存入口 40/40；最终构建加上工作区模拟提问的正向对照，三轮 24/24。各批有重叠，不合计。
+- **最终提交。** `72b4159` 通过 lint、类型检查、构建、14 项 MCP、SDK 打包安装与 Chromium 消费验证。单测原样重跑 2,151/2,151，首次异常见[环境问题](QUALITY_AUDIT_2026-12-21_OPEN.md#仍需关注的环境问题)。[PR CI](https://github.com/Xiejiayun/loomind/actions/runs/51725630687) 三项及[分支 E2E](https://github.com/Xiejiayun/loomind/actions/runs/51725691740) 首轮通过，后者 755 通过、23 跳过。
+- **批准与发布。** 2026-12-26，用户对合并并自动上线 #403 的提议回复「合并」，仅授权该项，`production` 当时无必需审核人。北京时间 14:41 squash 合入 [`bbec664f3c6120433df968cc170a9be40a45d88b`](https://github.com/Xiejiayun/loomind/commit/bbec664f3c6120433df968cc170a9be40a45d88b)，父提交为 `7bcfe63`，文件树与受测提交相同。[生产工作流](https://github.com/Xiejiayun/loomind/actions/runs/51910620858)首轮通过复用 CI、构建与主线复核、D1 恢复点及迁移、域名与 API 检查。14:46 确认 Worker `a410ca00-e023-4412-bfd2-28c5dc33a8ba` 的提交标记匹配，独占当时 100% 流量，前版对应 #400。
+- **上线复核。** Chromium、WebKit 分别检查 1440 px 桌面和 320 / 390 px 窄屏。四组均有正确的游客保存入口，无聊天输入框或试用耗尽提示。桌面验证首页进入沙盒、主题操作、命令搜索与本地编辑后直接刷新；窄屏验证半屏、全屏切换及关闭。只观察到会话 GET，无生产导图写入或模型调用。半屏内画布是否仍可操作另行跟踪。
+
 ## 主线浏览器回归
 
 表内数字按 **通过 / 失败 / 跳过** 排列。移动矩阵包含 Chromium 320 与 WebKit 390 项目及个别覆盖桌面视口的交互用例；桌面为两种引擎的 Pitch 图表矩阵。每轮的 23 个跳过项来自 [Pitch 图表测试](../apps/web/e2e/pitch-charts.spec.ts)按视口及浏览器分工，不算通过。
@@ -166,6 +175,8 @@
 | [`e6a2e5b`](https://github.com/Xiejiayun/loomind/actions/runs/51711491164) | 734 / 0 / 14 | 13 / 0 / 9 | #397 新增双端 8 项焦点检查。首轮 747 通过；另有 2 次导图 GET、1 次工作区 GET 未匹配夹具。 |
 | [`cc7eb22`](https://github.com/Xiejiayun/loomind/actions/runs/51715533653) | 734 / 0 / 14 | 13 / 0 / 9 | #399 切换预装镜像。十组首轮完成，另有 1 次导图 GET 未匹配夹具。 |
 | [`6d3c364`](https://github.com/Xiejiayun/loomind/actions/runs/51720736797) | 734 / 0 / 14 | 13 / 0 / 9 | #401 加强模板导航检查。十组首轮通过，没有不稳定或未运行用例；4 次预期探测外，[5/8 分片](https://github.com/Xiejiayun/loomind/actions/runs/51720736797/job/159886811345)另有 1 次导图 GET 未匹配夹具。 |
+| [`7bcfe63`](https://github.com/Xiejiayun/loomind/actions/runs/51723175026) | 734 / 0 / 14 | 13 / 0 / 9 | #402 报告合入后十组首轮通过。除 4 次预期探测外，6/8 分片另有 2 次导图 GET 未匹配夹具。 |
+| [`bbec664`](https://github.com/Xiejiayun/loomind/actions/runs/51910633906) | 742 / 0 / 14 | 13 / 0 / 9 | #403 新增沙盒与工作区检查。十组首轮通过，无不稳定或未运行用例。除 4 次预期探测外，[5/8](https://github.com/Xiejiayun/loomind/actions/runs/51910633906/job/160495168283)、[6/8](https://github.com/Xiejiayun/loomind/actions/runs/51910633906/job/160495168312) 分片各有 1、2 次导图 GET 未匹配夹具。 |
 
 ## 如何复核
 
