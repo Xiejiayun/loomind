@@ -184,6 +184,8 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   cmdk: {
     placeholder: "Themen, Befehle suchen oder KI fragen…",
+    searchPlaceholder: "Themen und Befehle suchen…",
+    openAiPanel: "KI-Chat öffnen (⌘J)",
     empty: "Keine Treffer",
     groupAi: "KI-Assistent",
     groupTopics: "Zum Thema springen",

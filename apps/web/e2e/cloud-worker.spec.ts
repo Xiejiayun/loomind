@@ -37,6 +37,47 @@ for (const [chunk, recovery] of [["index", "reload"], ["vendor-icons", "new tab"
   });
 }
 
+test("sandbox AI sends a signed-in user's edited draft to the workspace without an error conversation", async ({ cloud, context }) => {
+  const page = await cloud.openPage(context, "sandbox-member");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const posts: string[] = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/ai\/|\/ai-chat$/.test(request.url())) posts.push(request.url());
+  });
+  await page.goto(`${cloud.origin}/sandbox`);
+  const canvas = page.getByRole("application");
+  await canvas.getByRole("treeitem", { name: /^Central Topic/ }).dblclick();
+  const field = canvas.locator(".ProseMirror[contenteditable=true]");
+  await expect(field).toBeFocused();
+  await field.fill("Saved local title");
+  await field.press("Enter");
+  await page.reload();
+  const edited = canvas.getByRole("treeitem", { name: /^Saved local title/ });
+  await edited.click();
+  await expect(page.getByRole("button", { name: "More topic actions" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "AI quick actions" })).toHaveCount(0);
+  await page.keyboard.press("Control+j");
+  const panel = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  const save = panel.getByRole("button", { name: "Save to my workspace" });
+  await expect(save).toBeVisible();
+  await expect(panel).not.toContainText(/Trial limit reached|cleared when you leave|Sign in/i);
+  const [written] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "PUT" && /\/api\/mindmaps\/[a-f0-9-]+$/.test(response.url())),
+    save.click(),
+  ]);
+  expect(written.status()).toBe(200);
+  const mapId = written.url().split("/").at(-1);
+  await expect(page).toHaveURL(`${cloud.origin}/app/mindmaps/${mapId}`);
+  await expect(edited).toBeVisible();
+  await expect(page.getByRole("button", { name: "AI quick actions" })).toBeVisible();
+  await page.getByTitle("Toggle AI Chat Panel (⌘J)").click();
+  await expect(panel.getByRole("textbox")).toBeVisible();
+  const history = await page.request.get(`${written.url()}/ai-chat`, { headers: { "X-Loomind-Owner": "sandbox-member" } });
+  expect(history.status()).toBe(200);
+  expect(await history.json()).toMatchObject({ messages: [] });
+  expect(posts).toEqual([]);
+});
+
 test("a cold editor loads the built styles from the local Worker without a recovery reload", async ({ cloud, context }) => {
   const page = await cloud.openPage(context);
   const target = `${cloud.origin}/sandbox`;

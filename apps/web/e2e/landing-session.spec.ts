@@ -282,6 +282,70 @@ test("/sandbox edits locally with only a session check and hands the edited draf
   expect(document.sheets[0].rootTopic.children.map(child => richTextToPlainText(child.title))).toContain(title);
 });
 
+test("sandbox AI offers a guest handoff without a spent trial or discarded draft warning", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.addInitScript(() => localStorage.setItem("loomind-locale", "zh"));
+  await page.goto("/sandbox");
+  const toggle = page.getByTitle("展开/收起左侧 AI 对话 (⌘J)");
+  const panel = page.getByRole("complementary", { name: "AI 对话助手" });
+  await toggle.tap();
+  await expect(panel.getByText("本机沙盒 · 零上传")).toBeVisible();
+  await expect(panel).not.toContainText(/体验次数已用完|离开页面后内容不会保留/);
+  await expect(panel.getByRole("textbox")).toHaveCount(0);
+  const save = panel.getByRole("button", { name: "登录保存到云端 & 开启 AI" });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await panel.getByRole("button", { name: "全屏展开" }).tap();
+  await panel.getByRole("button", { name: "半屏预览画布" }).tap();
+  await panel.getByRole("button", { name: "关闭 AI 面板" }).tap();
+  await expect(panel).toBeHidden();
+  await toggle.tap();
+  await save.tap();
+  await expect(page).toHaveURL("/login?next=%2Fapp%3FimportTry%3D1");
+  const staged = await page.evaluate(() => JSON.parse(sessionStorage.getItem("loomind:try-import:v1") ?? "null"));
+  expect(MindmapDocumentSchema.safeParse(staged?.document).success).toBe(true);
+  expect(staged).not.toHaveProperty("chat");
+});
+
+test("sandbox AI keeps panel navigation, topic search and local Pitch without unusable cloud actions", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const requests: string[] = [];
+  page.on("request", request => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/api/")) requests.push(`${request.method()} ${pathname}`);
+  });
+  await page.goto("/sandbox");
+  const topic = page.getByRole("application").getByRole("treeitem", { name: /^Central Topic/ });
+  await topic.click();
+  await expect(page.getByRole("button", { name: "More topic actions" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "AI quick actions" })).toHaveCount(0);
+  await topic.click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: /Insert Subtopic/ })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Expand", exact: true })).toHaveCount(0);
+  await menu.getByRole("menuitem", { name: /Open AI Chat Panel/ }).click();
+  const panel = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  const save = panel.getByRole("button", { name: "Sign in to save & unlock AI" });
+  await expect(save).toBeVisible();
+  await panel.getByRole("button", { name: "Close AI panel" }).click();
+  await topic.focus();
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: /Global command palette/ });
+  const search = palette.getByRole("combobox");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveAttribute("placeholder", "Search topics and commands…");
+  await search.fill("Central Topic");
+  await expect(palette.getByRole("option", { name: "Central Topic", exact: true })).toBeVisible();
+  await expect(palette.getByRole("option", { name: /Ask AI:/ })).toHaveCount(0);
+  await search.clear();
+  await palette.getByRole("option", { name: /Open AI Chat Panel/ }).click();
+  await expect(save).toBeVisible();
+  await page.getByRole("button", { name: "Pitch", exact: true }).click();
+  await expect(page.locator(".mindmap-pitch-slide").first()).toContainText("Central Topic");
+  await expect(page.getByRole("button", { name: "AI Refine", exact: true })).toHaveCount(0);
+  expect(requests).toEqual(["GET /api/auth/session"]);
+});
+
 test("sandbox preserves edits when reloaded before the autosave delay", async ({ page }) => {
   await useLocalFixtures(page);
   await page.goto("/sandbox");

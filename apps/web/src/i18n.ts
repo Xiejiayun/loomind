@@ -806,7 +806,6 @@ const zh: WebMessages = {
     resetBtn: "重置画布",
     resetTitle: "重置本地沙盒画布",
     resetConfirm: "确定清空当前本机沙盒草稿并恢复初始模板吗？未导出的修改将被替换。",
-    aiRequiresSignIn: "本地沙盒不会连接云端 AI。点击下方按钮登录即可将当前草稿保存到云端并开启 AI 对话。",
   },
   legal: {
     termsTitle: "服务条款",
@@ -1622,14 +1621,13 @@ const en: WebMessages = {
   },
   sandbox: {
     badge: "Local Sandbox · Device-only",
-    localOnlyHint: "Your draft stays strictly in this browser with zero server calls",
+    localOnlyHint: "Your draft stays in this browser until you choose to save it to your workspace",
     saveToCloudBtn: "Sign in to save & unlock AI",
     importToWorkspaceBtn: "Save to my workspace",
     saveToCloudHint: "Import this sandbox draft into your cloud workspace and unlock AI",
     resetBtn: "Reset canvas",
     resetTitle: "Reset Sandbox Canvas",
     resetConfirm: "Reset this local sandbox draft back to a fresh template? Unexported edits will be replaced.",
-    aiRequiresSignIn: "Local sandbox runs 100% offline with zero cloud calls. Click below to sign in, import this map to your workspace, and unlock AI.",
   },
   legal: {
     termsTitle: "Terms of Service",

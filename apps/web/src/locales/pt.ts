@@ -830,14 +830,13 @@ export const pt: WebMessages = {
   },
   sandbox: {
     badge: "Sandbox local · Somente no dispositivo",
-    localOnlyHint: "Seu rascunho permanece apenas neste navegador sem chamadas ao servidor",
+    localOnlyHint: "Seu rascunho fica salvo apenas neste navegador",
     saveToCloudBtn: "Entrar para salvar e liberar IA",
     importToWorkspaceBtn: "Salvar no meu espaço",
     saveToCloudHint: "Importe este rascunho para a nuvem e desbloqueie a IA",
     resetBtn: "Redefinir tela",
     resetTitle: "Redefinir tela local",
     resetConfirm: "Redefinir este rascunho local para um novo modelo? Edições não exportadas serão substituídas.",
-    aiRequiresSignIn: "O sandbox local funciona 100% offline. Clique abaixo para entrar, importar este mapa e liberar a IA.",
   },
   legal: {
     termsTitle: "Termos de Serviço",

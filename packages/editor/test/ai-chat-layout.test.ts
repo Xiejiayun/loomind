@@ -1,6 +1,6 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createDocument,
   createMindmapStore,
@@ -11,6 +11,7 @@ import {
 } from "@loomind/core";
 import { createHttpAiTransport, type AiExecutionStep, type MindmapIntentSpec } from "@loomind/ai";
 import { MindmapStoreContext } from "../src/context.js";
+import { MindmapEditor } from "../src/MindmapEditor.js";
 import { AiChatPanel, type AiChatMessage } from "../src/chrome/AiChatPanel.js";
 import {
   formatTopicPlaceholder,
@@ -59,6 +60,7 @@ function renderPanel(options: {
   selectedTopicIds?: string[];
   messages?: AiChatMessage[];
   readOnly?: boolean;
+  trialRemaining?: number;
   webSearchRequired?: boolean;
   imageSearchAvailable?: boolean;
   multiModelCouncilAvailable?: boolean;
@@ -74,6 +76,7 @@ function renderPanel(options: {
     store.getState().selectTopics(options.selectedTopicIds);
   }
   const messages = options.messages ?? [];
+  const tier = options.trialRemaining === undefined ? "pro" : "free";
   return renderToStaticMarkup(
     React.createElement(MindmapStoreContext.Provider, {
       value: store,
@@ -93,16 +96,17 @@ function renderPanel(options: {
           clearMessages: () => {},
         },
         aiRuntime: {
-          tier: "pro",
+          tier,
+          onUpgradeToPro: tier === "free" ? () => {} : undefined,
           transport: createHttpAiTransport(),
           config: {
-            tier: "pro",
+            tier,
             available: true,
             isMock: false,
             providerLabel: "Test",
             modelLabel: "Fixture",
             dailyLimit: 100,
-            remainingToday: 100,
+            remainingToday: options.trialRemaining ?? 100,
             requiresLogin: false,
             webSearchAvailable: true,
             webSearchRequired: options.webSearchRequired ?? false,
@@ -199,6 +203,37 @@ describe("AI Chat presentation helpers", () => {
 });
 
 describe("AiChatPanel ergonomic layout", () => {
+  it("uses the host handoff without loading chat history, but never replaces a read-only viewer with it", () => {
+    setLocale("en");
+    const loadCached = vi.fn(() => []);
+    const props = {
+      initialAiPrompt: "Generate my map",
+      aiHandoff: React.createElement("button", null, "Continue in my workspace"),
+      chatPersistence: { loadCached, saveMessages: () => {}, clearMessages: () => {} },
+    };
+    const editable = renderToStaticMarkup(React.createElement(MindmapEditor, props));
+    expect(editable).toContain("Continue in my workspace");
+    expect(editable).toContain("Close AI panel");
+    expect(editable).not.toContain("<textarea");
+    expect(loadCached).not.toHaveBeenCalled();
+
+    const viewer = renderToStaticMarkup(React.createElement(MindmapEditor, { ...props, readOnly: true, leftPanel: "ai" }));
+    expect(viewer).not.toContain("Continue in my workspace");
+    expect(loadCached).toHaveBeenCalled();
+  });
+
+  it("still shows a real trial balance and only replaces the composer when the trial is exhausted", () => {
+    const available = renderPanel({ trialRemaining: 2 });
+    expect(available).toContain("2 tries left");
+    expect(available).toContain("<textarea");
+    expect(available).not.toContain("Sign in &amp; save map");
+
+    const exhausted = renderPanel({ trialRemaining: 0 });
+    expect(exhausted).toContain("Trial limit reached");
+    expect(exhausted).toContain("Sign in &amp; save map");
+    expect(exhausted).not.toContain("<textarea");
+  });
+
   it("eliminates redundant prompt echoes, boilerplate disclaimers, and duplicate headings during streaming", () => {
     const html = renderPanel({
       locale: "en",

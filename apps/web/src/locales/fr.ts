@@ -830,14 +830,13 @@ export const fr: WebMessages = {
   },
   sandbox: {
     badge: "Bac à sable local · Sur cet appareil",
-    localOnlyHint: "Votre brouillon reste strictement dans ce navigateur sans appel serveur",
+    localOnlyHint: "Votre brouillon est enregistré uniquement dans ce navigateur",
     saveToCloudBtn: "Se connecter pour sauvegarder & activer l'IA",
     importToWorkspaceBtn: "Enregistrer dans mon espace",
     saveToCloudHint: "Importer ce brouillon dans le cloud et débloquer l'IA",
     resetBtn: "Réinitialiser",
     resetTitle: "Réinitialiser le canevas local",
     resetConfirm: "Réinitialiser ce brouillon local avec un nouveau modèle ? Les modifications non exportées seront remplacées.",
-    aiRequiresSignIn: "Le bac à sable fonctionne hors ligne sans appel cloud. Cliquez ci-dessous pour vous connecter, enregistrer cette carte et activer l'IA.",
   },
   legal: {
     termsTitle: "Conditions d'utilisation",

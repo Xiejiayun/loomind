@@ -148,6 +148,8 @@ const transport = createHttpAiTransport("/api/map-ai");
 
 该端点需实现 `@loomind/ai` 的 `AiStreamRequest` / `AiStreamEvent` SSE 协议，不是模型供应商的原始聊天接口。模型密钥留在服务端，服务端自行校验身份、权限和配额；客户端的 `tier` 或 `readOnly` 不是授权机制。登录、云端持久化和多人同步服务不随包分发。
 
+如果编辑器只在本机运行，或用户需要先登录才能使用 AI，可以传入 `aiHandoff`（一个 React 元素），在 AI 面板里提供说明和下一步操作。示例见[独立编辑器](../examples/embedded-editor/main.tsx)。可编辑模式下，该元素取代聊天内容，保留面板开关和移动端高度切换；不加载聊天历史，不发送或排队初始提示，也不显示主题、命令搜索和 Pitch 中需要执行 AI 请求的操作。它优先于 `aiRuntime` 和 `chatPersistence`。宿主负责登录、转存和后续导航。省略该属性或使用只读模式时，保持原有聊天接入方式。
+
 如果宿主在服务端强制联网检索，可以在 `aiRuntime.config` 和 SSE 的 `meta` 事件中返回 `webSearchRequired: true`。编辑器会显示每次联网的提示，并隐藏跳过搜索的重试选项。
 
 AI 配图完成后，编辑器会下载并解码图片，将不超过 512 KiB 的缩略图写入文档资源，随 `onDocumentChange` 正常保存。跨域图片可通过可选的 `aiRuntime.imageProxyUrlBuilder` 指定宿主自己的鉴权代理（例如 `(url) => "/api/image?url=" + encodeURIComponent(url)`）；代理必须在服务端校验公网 HTTPS 地址、重定向、图片类型和体积。未配置时仅尝试浏览器直接下载。下载或解码失败会显示失败数量和重试入口，不会声称缩略图已保存。自动保存保留原始图片及来源页地址；宿主仍负责使用和存储第三方图片的许可。仅使用无 DOM 的 `@loomind/ai` 时，图片保持外链资源，下载和持久化由宿主实现。
