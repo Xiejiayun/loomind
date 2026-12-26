@@ -54,7 +54,7 @@ import { SheetBar } from "./chrome/SheetBar.js";
 import { ShortcutsHelp } from "./chrome/ShortcutsHelp.js";
 import type { TopicInlineEditorModalState, TopicRichEditorDialogProps } from "./chrome/TopicRichEditorDialog.js";
 import { TopToolbar } from "./chrome/TopToolbar.js";
-import { InlineEditWarningContext, MindmapStoreContext, useMindmapStore, useMindmapStoreApi } from "./context.js";
+import { CanvasViewportContext, InlineEditWarningContext, MindmapStoreContext, useMindmapStore, useMindmapStoreApi } from "./context.js";
 import { EditorErrorBoundary } from "./EditorErrorBoundary.js";
 import { useEditorI18n } from "./i18n.js";
 import { createRetryableLazy } from "./lazy-component.js";
@@ -110,7 +110,7 @@ const LazyOutlinerView: React.FC<OutlinerViewProps> = createRetryableLazy(
 const COMPACT_EDITOR_BREAKPOINT_PX = 768;
 const compactEditorQuery = "(width < 48rem)";
 
-function readCompactMediaFallback(): boolean {
+function readCompactViewport(): boolean {
   if (typeof window === "undefined") return false;
   if (typeof window.matchMedia === "function") {
     return window.matchMedia(compactEditorQuery).matches;
@@ -298,8 +298,9 @@ const MindmapEditorInner: React.FC<
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
   const formatPanelOpen = useMindmapStore((s) => s.formatPanelOpen);
   const setFormatPanelOpen = useMindmapStore((s) => s.setFormatPanelOpen);
-  const [compact, setCompact] = useState<boolean>(readCompactMediaFallback);
-  const formatCoversLeft = compact && formatPanelOpen;
+  const [compactViewport, setCompactViewport] = useState(readCompactViewport);
+  const [compactContainer, setCompactContainer] = useState<boolean>();
+  const formatCoversLeft = (compactContainer ?? compactViewport) && formatPanelOpen;
   const lastRejection = useMindmapStore((s) => s.lastRejection);
   const clearRejection = useMindmapStore((s) => s.clearRejection);
   const { locale, t } = useEditorI18n();
@@ -694,7 +695,7 @@ const MindmapEditorInner: React.FC<
     const rootEl = editorRootRef.current;
     if (rootEl && typeof ResizeObserver !== "undefined") {
       const updateFromRect = (width: number) => {
-        if (width > 0) setCompact(width < COMPACT_EDITOR_BREAKPOINT_PX);
+        if (width > 0) setCompactContainer(width < COMPACT_EDITOR_BREAKPOINT_PX);
       };
       updateFromRect(rootEl.getBoundingClientRect().width);
       const ro = new ResizeObserver((entries) => {
@@ -704,9 +705,12 @@ const MindmapEditorInner: React.FC<
       ro.observe(rootEl);
       return () => ro.disconnect();
     }
+  }, []);
+
+  useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia(compactEditorQuery);
-    const update = () => setCompact(media.matches);
+    const update = () => setCompactViewport(media.matches);
     update();
     if (typeof media.addEventListener === "function") {
       media.addEventListener("change", update);
@@ -1197,11 +1201,14 @@ const MindmapEditorInner: React.FC<
   const showLeftSidebar = !zenMode && leftPanel !== "none" && !(leftPanel === "ai" && !canOpenAiPanel);
   const aiPanelOpen = showLeftSidebar && leftPanel === "ai";
   const showAiPanelVisible = aiPanelOpen && !formatCoversLeft;
+  const previewCanvas = compactViewport && showAiPanelVisible && mobileAiSheetHeight === "half";
+  const userMovedCameraRef = useRef(false);
+  const viewport = useMemo(() => ({ compactPreview: previewCanvas, userMovedCameraRef }), [previewCanvas]);
   const keepAiPanelMounted = !handoffActive && (aiPanelOpen || (canOpenAiPanel && aiStreaming.active));
   const showOutlinePanel = showLeftSidebar && leftPanel === "outline";
   const showFormatPanel = !readOnly && viewMode === "canvas" && formatPanelOpen && !zenMode;
 
-  return (
+  const editor = (
     <div
       ref={editorRootRef}
       data-loomind-editor-root=""
@@ -1234,14 +1241,14 @@ const MindmapEditorInner: React.FC<
           {recoveryError && !recoveryOpen && <p role="alert">{recoveryError}</p>}
         </div>}
 
-      <div className="relative z-0 flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative z-0 flex min-h-0 flex-1 overflow-hidden max-md:portrait:flex-col-reverse">
         {(showLeftSidebar || keepAiPanelMounted) && (
           <aside
             data-mobile-sheet={leftPanel === "ai" ? mobileAiSheetHeight : undefined}
             className={`absolute left-0 z-40 ${!showLeftSidebar || formatCoversLeft ? "hidden" : "flex"} w-[340px] max-w-full shrink-0 flex-col border-r border-[var(--lm-border-subtle)] bg-[var(--lm-bg-sidebar)] text-[12.5px] text-[var(--lm-text-primary)] shadow-2xl md:static md:inset-y-0 md:h-full md:shadow-none ${
               leftPanel === "ai"
                 ? mobileAiSheetHeight === "half"
-                  ? "max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:h-[52dvh] max-md:w-full max-md:rounded-t-2xl max-md:border-r-0 max-md:border-t"
+                  ? "max-md:relative max-md:portrait:h-[min(52dvh,60%)] max-md:portrait:w-full max-md:portrait:rounded-t-2xl max-md:portrait:border-r-0 max-md:portrait:border-t max-md:landscape:w-1/2"
                   : "max-md:inset-0 max-md:h-full max-md:w-full max-md:border-r-0"
                 : "inset-y-0 max-md:w-full max-md:border-r-0"
             }`}
@@ -1366,7 +1373,7 @@ const MindmapEditorInner: React.FC<
                 onFocusTopic={(topicId, coalesceKey) => revealTopic(topicId, { sheetId: activeSheet.id, coalesceKey })}
                 onClose={() => setFindOpen(false)}
               />
-              {!readOnly && (
+              {!readOnly && !previewCanvas && (
                 <CanvasDock
                   isDark={isDark}
                   onStartConnectRelationship={handleStartConnectRelationship}
@@ -1375,8 +1382,8 @@ const MindmapEditorInner: React.FC<
                   onOpenHyperlinkEditor={handleOpenHyperlinkModal}
                 />
               )}
-              <Minimap layout={layout} appearance={chromeTheme} viewportRef={viewportRef} />
-              {!zenMode && <ShortcutsHelp isDark={isDark} />}
+              {!previewCanvas && <Minimap layout={layout} appearance={chromeTheme} viewportRef={viewportRef} />}
+              {!zenMode && !previewCanvas && <ShortcutsHelp isDark={isDark} />}
             </>
           ) : (
             <EditorErrorBoundary label={t.outliner.fullTitle}>
@@ -1554,6 +1561,7 @@ const MindmapEditorInner: React.FC<
       )}
     </div>
   );
+  return <CanvasViewportContext.Provider value={viewport}>{editor}</CanvasViewportContext.Provider>;
 };
 
 export const MindmapEditor: React.FC<MindmapEditorProps> = ({

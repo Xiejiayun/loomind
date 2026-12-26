@@ -12,14 +12,10 @@ import {
   type MindmapLayoutResult,
   type MindmapStructure,
 } from "@loomind/core";
-import {
-  computeFitCameraForBounds,
-  resetZoomCentered,
-  stepZoomCamera,
-} from "../canvas/viewport-camera.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { isImeComposingEvent } from "./input-guards.js";
+import { useCanvasZoom } from "./use-canvas-zoom.js";
 
 export interface CommandKProps {
   open: boolean;
@@ -100,10 +96,9 @@ const CommandKDialog: React.FC<CommandKProps> = ({
 }) => {
   const doc = useMindmapStore((s) => s.doc);
   const dispatch = useMindmapStore((s) => s.dispatch);
-  const setCamera = useMindmapStore((s) => s.setCamera);
+  const zoom = useCanvasZoom(layout.bounds, viewportRef);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
-  const camera = useMindmapStore((s) => s.camera);
   const { locale, t } = useEditorI18n();
   const [search, setSearch] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -332,10 +327,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
               </Command.Item>
               <Command.Item
                 onSelect={() => {
-                  const rect = viewportRef?.current?.getBoundingClientRect();
-                  const vw = rect?.width || window.innerWidth;
-                  const vh = rect?.height || window.innerHeight;
-                  setCamera(computeFitCameraForBounds(layout.bounds, vw, vh));
+                  zoom("fit");
                   onOpenChange(false);
                 }}
                 className={itemCls}
@@ -344,10 +336,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
               </Command.Item>
               <Command.Item
                 onSelect={() => {
-                  const rect = viewportRef?.current?.getBoundingClientRect();
-                  const vw = rect?.width || window.innerWidth;
-                  const vh = rect?.height || window.innerHeight;
-                  setCamera(stepZoomCamera(camera, "in", vw, vh));
+                  zoom("in");
                   onOpenChange(false);
                 }}
                 className={itemCls}
@@ -356,10 +345,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
               </Command.Item>
               <Command.Item
                 onSelect={() => {
-                  const rect = viewportRef?.current?.getBoundingClientRect();
-                  const vw = rect?.width || window.innerWidth;
-                  const vh = rect?.height || window.innerHeight;
-                  setCamera(stepZoomCamera(camera, "out", vw, vh));
+                  zoom("out");
                   onOpenChange(false);
                 }}
                 className={itemCls}
@@ -368,10 +354,7 @@ const CommandKDialog: React.FC<CommandKProps> = ({
               </Command.Item>
               <Command.Item
                 onSelect={() => {
-                  const rect = viewportRef?.current?.getBoundingClientRect();
-                  const vw = rect?.width || window.innerWidth;
-                  const vh = rect?.height || window.innerHeight;
-                  setCamera(resetZoomCentered(camera, vw, vh, 1));
+                  zoom("reset");
                   onOpenChange(false);
                 }}
                 className={itemCls}

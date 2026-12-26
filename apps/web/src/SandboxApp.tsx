@@ -191,8 +191,8 @@ export function SandboxApp({
         leftPanel={leftPanel}
         onLeftPanelChange={setLeftPanel}
         aiHandoff={
-          <div className="flex min-h-full flex-col items-center justify-center gap-3 px-5 py-6 text-center">
-            <CloudUpload size={28} className="text-[var(--lm-iris)]" aria-hidden="true" />
+          <div className="flex min-h-full flex-col items-center justify-center gap-3 px-5 py-6 text-center max-md:landscape:gap-1 max-md:landscape:px-3 max-md:landscape:py-2">
+            <CloudUpload size={28} className="text-[var(--lm-iris)] max-md:landscape:hidden" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-[var(--lm-text-primary)]">{s.badge}</h2>
             <p className="text-[13px] leading-5 text-[var(--lm-text-secondary)]">{s.saveToCloudHint}</p>
             <button

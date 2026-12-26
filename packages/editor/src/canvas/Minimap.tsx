@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { applyThemePatch, getThemePalette, hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
-import { useMindmapStore } from "../context.js";
+import { useCanvasViewport, useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 
 export interface MinimapViewBox {
@@ -48,6 +48,7 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
   const doc = useMindmapStore((s) => s.doc);
   const camera = useMindmapStore((s) => s.camera);
   const setCamera = useMindmapStore((s) => s.setCamera);
+  const { userMovedCameraRef } = useCanvasViewport();
   const { t } = useEditorI18n();
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null);
   const scrubbingPointerIdRef = useRef<number | null>(null);
@@ -181,6 +182,7 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
     const currentRect = viewportRef?.current?.getBoundingClientRect();
     const clickVw = currentRect && currentRect.width > 0 ? currentRect.width : vw;
     const clickVh = currentRect && currentRect.height > 0 ? currentRect.height : vh;
+    userMovedCameraRef.current = true;
     setCamera({
       x: clickVw / 2 - world.x * camera.scale,
       y: clickVh / 2 - world.y * camera.scale,

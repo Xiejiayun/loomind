@@ -20,7 +20,7 @@ import {
   type RichTextDoc,
 } from "@loomind/core";
 import { findAncestorTopicIds } from "../chrome/find-replace.js";
-import { useMindmapStore, useMindmapStoreApi } from "../context.js";
+import { useCanvasViewport, useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { buildSelectionAnnouncement } from "./a11y.js";
 import { canvasBackground } from "./canvas-background.js";
@@ -188,7 +188,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   const [widthPreview, setWidthPreview] = useState<{ topicId: string; width: number } | null>(null);
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const centeredSheetRef = useRef<{ layout: string; theme: string } | null>(null);
-  const userMovedCameraRef = useRef(false);
+  const { compactPreview, userMovedCameraRef } = useCanvasViewport();
   const pinchingRef = useRef(false);
   const pointerInteractingRef = useRef(false);
   const wheelTimerRef = useRef<number | undefined>(undefined);
@@ -300,7 +300,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       suppressViewportBroadcastRef.current = true;
       setCamera(next);
     }
-  }, [externalCameraTarget, applyTransformDom, setCamera]);
+  }, [externalCameraTarget, applyTransformDom, setCamera, userMovedCameraRef]);
   const selectedTopicIds = useMindmapStore((s) => s.selectedTopicIds);
   const selectedRelationshipId = useMindmapStore((s) => s.selectedRelationshipId);
   const selectedBoundaryId = useMindmapStore((s) => s.selectedBoundaryId);
@@ -335,6 +335,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
 
   const deletedSet = useMemo(() => new Set(doc.deletedIds), [doc.deletedIds]);
   const sceneRef = useRef({
+    compactPreview,
     doc,
     sheet,
     layout,
@@ -345,6 +346,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     viewportSize,
   });
   sceneRef.current = {
+    compactPreview,
     doc,
     sheet,
     layout,
@@ -366,7 +368,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     (vw: number, vh: number) => {
       // Reserve breathing room for the bottom floating CanvasDock so tall maps never clip beneath it.
       const bottomDockInset = readOnly ? 24 : CANVAS_DOCK_INSET;
-      const usableH = Math.max(180, vh - bottomDockInset);
+      const usableH = compactPreview ? vh : Math.max(180, vh - bottomDockInset);
       const fitted = computeFitCameraForBounds(layout.bounds, vw, usableH, {
         pad: 88,
         minScale: vw < 768 ? undefined : 0.35,
@@ -374,7 +376,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       });
       return fitted;
     },
-    [layout.bounds, workspaceCanvas, readOnly],
+    [layout.bounds, workspaceCanvas, readOnly, compactPreview],
   );
 
   const computeFitCameraRef = useRef(computeFitCamera);
@@ -384,24 +386,31 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    let wasPreview = sceneRef.current.compactPreview;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width <= 0 || rect.height <= 0) return;
       const w = Math.round(rect.width);
       const h = Math.round(rect.height);
-      const current = sceneRef.current.viewportSize;
+      const { viewportSize: current, compactPreview: preview } = sceneRef.current;
+      const resizingPreview = preview || wasPreview;
+      wasPreview = preview;
       if (w === Math.round(current.width) && h === Math.round(current.height)) return;
       setViewportSize({ width: w, height: h });
-      if (!userMovedCameraRef.current) {
-        const next = computeFitCameraRef.current(w, h);
-        cameraRef.current = next;
-        applyTransformDom(next);
-        setCamera(next);
-      }
+      if (userMovedCameraRef.current && !resizingPreview) return;
+      const next = userMovedCameraRef.current
+        ? {
+            ...cameraRef.current,
+            x: cameraRef.current.x + (w - current.width) / 2,
+            y: cameraRef.current.y + (h - current.height) / 2,
+          }
+        : computeFitCameraRef.current(w, h);
+      applyTransformDom(next);
+      setCamera(next);
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [containerRef, applyTransformDom, setCamera]);
+  }, [containerRef, applyTransformDom, setCamera, userMovedCameraRef]);
 
   // Synchronous pre-paint auto-fit on initial mount or sheet/structure/spacing change (zero jump!)
   const layoutKey = `${sheet.id}:${sheet.structure}:${sheet.spacing}:${drillRootId ?? ""}`;
@@ -425,9 +434,9 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     applyTransformDom(next);
     setCamera(next);
     if (!cameraReady) setCameraReady(true);
-  }, [containerRef, layoutKey, themeGeometry, cameraReady, computeFitCamera, setCamera, applyTransformDom]);
+  }, [containerRef, layoutKey, themeGeometry, cameraReady, computeFitCamera, setCamera, applyTransformDom, userMovedCameraRef]);
 
-  const editDockInset = zenMode || selectedTopicIds.length > 1 ? 0 : CANVAS_DOCK_INSET;
+  const editDockInset = compactPreview || zenMode || selectedTopicIds.length > 1 ? 0 : CANVAS_DOCK_INSET;
   useLayoutEffect(() => {
     if (!cameraReady || readOnly || !editingTopicId) return;
     const node = sceneRef.current.layout.nodes.get(editingTopicId);
@@ -441,7 +450,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     userMovedCameraRef.current = true;
     applyTransformDom(next);
     setCamera(next);
-  }, [editingTopicId, cameraReady, readOnly, viewportSize, editDockInset, applyTransformDom, setCamera]);
+  }, [editingTopicId, cameraReady, readOnly, viewportSize, editDockInset, applyTransformDom, setCamera, userMovedCameraRef]);
 
   // Streaming Auto-Fit: smoothly track growing mindmaps during AI generation while user hasn't manually moved camera
   const prevStreamBoundsRef = useRef<LayoutBox | null>(null);
@@ -451,7 +460,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   const wasFullStreamingRef = useRef(false);
 
   useEffect(() => {
-    if (aiStreaming?.active && aiStreaming.mode === "full") {
+    if (aiStreaming?.active && aiStreaming.mode === "full" && !wasFullStreamingRef.current) {
       // Starting a full-map stream resets manual camera lock so the user immediately sees the map grow
       userMovedCameraRef.current = false;
       prevStreamBoundsRef.current = null;
@@ -472,7 +481,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
         }
       }
     }
-  }, [aiStreaming?.active, aiStreaming?.mode, viewportSize, containerRef, computeFitCamera, layout.bounds, applyTransformDom, setCamera]);
+  }, [aiStreaming?.active, aiStreaming?.mode, viewportSize, containerRef, computeFitCamera, layout.bounds, applyTransformDom, setCamera, userMovedCameraRef]);
 
   useEffect(() => () => {
     window.clearTimeout(autoFitTimerRef.current);
@@ -539,7 +548,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
         }
       }
     }
-  }, [aiStreaming, layout, viewportSize, containerRef, computeFitCamera, applyTransformDom, setCamera]);
+  }, [aiStreaming, layout, viewportSize, containerRef, computeFitCamera, applyTransformDom, setCamera, userMovedCameraRef]);
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number) => {
@@ -657,7 +666,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       el.removeEventListener("gestureend", preventGesture);
       endPinch();
     };
-  }, [containerRef, applyTransformDom, setCamera, setInteractingDom]);
+  }, [containerRef, applyTransformDom, setCamera, setInteractingDom, userMovedCameraRef]);
 
   // Smooth Pan & Desktop Trackpad/Wheel Zoom via direct DOM transform
   useGesture(
@@ -804,7 +813,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
     },
-    [readOnly, dispatch, screenToWorld, setInteractingDom, ensureTopicEditorPreloaded],
+    [readOnly, dispatch, screenToWorld, setInteractingDom, ensureTopicEditorPreloaded, userMovedCameraRef],
   );
 
   // Right-edge custom width drag (live preview without per-frame layout recompute)
@@ -1379,6 +1388,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     containerRef,
     editorRootRef,
     setCamera,
+    userMovedCameraRef,
   ]);
 
   const handleSelectTopic = useCallback(
@@ -1551,7 +1561,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     const next = { ...cameraRef.current, ...pan };
     applyTransformDom(next);
     setCamera(next);
-  }, [sheet.id, selectedTopicIds, layout, viewportSize, applyTransformDom, setCamera]);
+  }, [sheet.id, selectedTopicIds, layout, viewportSize, applyTransformDom, setCamera, userMovedCameraRef]);
 
   const handleNavigateHref = useCallback(
     (href: NonNullable<MindmapTopic["href"]>) => {
@@ -1788,7 +1798,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       </div>
 
       {/* Layer 2: Screen-Space Overlays */}
-      {workspaceCanvas && topicMap.size === 1 && !editingTopicId && !readOnly && (
+      {workspaceCanvas && topicMap.size === 1 && !editingTopicId && !readOnly && !compactPreview && (
         <p className="editor-start-hint">
           <span className="sm:hidden">{t.canvas.startTouchHint}</span>
           <span className="hidden sm:inline">{t.canvas.startHintPrefix} · {t.canvas.startHintMiddle} <kbd>Tab</kbd> {t.canvas.startHintSuffix}</span>
@@ -1842,6 +1852,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
 
       {/* Selected Topic Floating Quick Pill (desktop + touch friendly) */}
       {!readOnly &&
+        !compactPreview &&
         !editingTopicId &&
         !dragState &&
         !connectSourceId &&
