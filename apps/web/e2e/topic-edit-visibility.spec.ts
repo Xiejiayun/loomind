@@ -32,6 +32,19 @@ test("a child inserted at the right edge is fully visible for typing without a z
   await expect(canvas.getByRole("treeitem", { selected: true })).toContainText("Visible");
 });
 
+test("double-clicking a topic action never inserts a floating topic", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { canvas, field } = await openMap(page);
+  const first = canvas.locator('[data-topic-id="first"]');
+  await first.click();
+  const toolbar = canvas.getByRole("toolbar", { name: "More topic actions" });
+  await toolbar.getByRole("button", { name: "Toggle task status" }).dblclick();
+  await expect(first.getByRole("checkbox")).toBeChecked();
+  await expect(canvas.getByRole("treeitem")).toHaveCount(2);
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(field).toHaveCount(0);
+});
+
 test("editing a floating topic just above the dock keeps its text clear of the dock", async ({ page }) => {
   const { dock, field } = await openMap(page);
   const bounds = (await dock.boundingBox())!;
