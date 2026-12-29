@@ -36,6 +36,26 @@ export async function confirmImport(dialog: Locator, locale: "en" | "zh" = "en")
   await dialog.getByRole("button", { name: label, exact: true }).click();
 }
 
+export async function expectTappableMap(canvas: Locator, expectedTopics: number) {
+  const root = canvas.getByRole("treeitem", { level: 1 });
+  await expect(root).toBeVisible();
+  await expect.poll(() => root.evaluate(topic => {
+    const box = topic.getBoundingClientRect();
+    const view = topic.closest('[role="application"]')!.getBoundingClientRect();
+    return Math.min(
+      box.left - Math.max(0, view.left), Math.min(innerWidth, view.right) - box.right,
+      box.top - Math.max(0, view.top), Math.min(innerHeight, view.bottom) - box.bottom,
+    );
+  })).toBeGreaterThanOrEqual(0);
+  await expect.poll(() => canvas.getByRole("treeitem").evaluateAll(topics => ({
+    count: topics.length,
+    blocked: topics.filter(topic => {
+      const box = topic.getBoundingClientRect();
+      return !topic.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    }).map(topic => topic.getAttribute("aria-label")),
+  }))).toEqual({ count: expectedTopics, blocked: [] });
+}
+
 export async function useLocalFixtures(page: Page, signedIn = false) {
   await page.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
   await page.route("**/api/**", (route) => {

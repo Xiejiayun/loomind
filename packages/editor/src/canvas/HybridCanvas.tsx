@@ -436,21 +436,21 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     if (!cameraReady) setCameraReady(true);
   }, [containerRef, layoutKey, themeGeometry, cameraReady, computeFitCamera, setCamera, applyTransformDom, userMovedCameraRef]);
 
-  const editDockInset = compactPreview || zenMode || selectedTopicIds.length > 1 ? 0 : CANVAS_DOCK_INSET;
+  const dockInset = compactPreview || zenMode || selectedTopicIds.length > 1 ? 0 : CANVAS_DOCK_INSET;
   useLayoutEffect(() => {
     if (!cameraReady || readOnly || !editingTopicId) return;
     const node = sceneRef.current.layout.nodes.get(editingTopicId);
     if (!node) return;
     const pan = computePanToRevealNode(node, cameraRef.current, {
       width: viewportSize.width,
-      height: viewportSize.height - editDockInset,
+      height: viewportSize.height - dockInset,
     }, 8);
     if (!pan) return;
     const next = { ...cameraRef.current, ...pan };
     userMovedCameraRef.current = true;
     applyTransformDom(next);
     setCamera(next);
-  }, [editingTopicId, cameraReady, readOnly, viewportSize, editDockInset, applyTransformDom, setCamera, userMovedCameraRef]);
+  }, [editingTopicId, cameraReady, readOnly, viewportSize, dockInset, applyTransformDom, setCamera, userMovedCameraRef]);
 
   // Streaming Auto-Fit: smoothly track growing mindmaps during AI generation while user hasn't manually moved camera
   const prevStreamBoundsRef = useRef<LayoutBox | null>(null);
@@ -1862,6 +1862,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
           <TopicQuickPill
             topic={singleSelectedTopic}
             layoutNode={singleSelectedNode}
+            spatialIndex={layout.spatialIndex}
+            dockInset={dockInset}
             camera={camera}
             viewportSize={viewportSize}
             isDark={palette.isDark}

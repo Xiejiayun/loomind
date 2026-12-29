@@ -547,6 +547,8 @@ describe("Editor UX, Perf & SDK quick wins", () => {
       React.createElement(TopicQuickPill, {
         topic: citedWithCallout,
         layoutNode: node1,
+        spatialIndex: layout.spatialIndex,
+        dockInset: 0,
         camera: { x: 400, y: 300, scale: 1 },
         viewportSize: { width: 1200, height: 800 },
         isDark: false,
