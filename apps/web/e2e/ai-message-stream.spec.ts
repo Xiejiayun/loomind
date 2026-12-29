@@ -51,6 +51,34 @@ test.beforeEach(async ({ page }) => {
   await installControlledStream(page);
 });
 
+test("switching the AI preview height preserves manual zoom while a map streams", async ({ page }, testInfo) => {
+  await page.setViewportSize(testInfo.project.use.viewport!);
+  await useLocalFixtures(page, true);
+  await page.goto("/app");
+  await page.locator("#lm-home-prompt").fill("Map a weekend trip to Oxford");
+  await page.getByRole("button", { name: "Start", exact: true }).tap();
+  await expect(page.locator("html")).toHaveAttribute("data-fixture-ai-stream", "open");
+  const panel = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  const root = { title: "Oxford", children: [{ title: "Saturday" }] };
+  await emit(page, [["map_patch", { partial: { root } }]]);
+  const canvas = page.getByRole("application");
+  await expect(canvas.getByText("Saturday", { exact: true })).toBeVisible();
+  const scale = page.getByRole("button", { name: /^Reset 100%/ });
+  const fitted = await scale.innerText();
+  await page.getByRole("button", { name: /^Zoom out/ }).tap();
+  await expect(scale).not.toHaveText(fitted);
+  const chosen = await scale.innerText();
+  await panel.getByRole("button", { name: "Full height" }).tap();
+  await panel.getByRole("button", { name: "Half height (view canvas)" }).tap();
+  await emit(page, [
+    ["map_patch", { partial: { root: { ...root, children: [...root.children, { title: "Sunday" }] } } }],
+    ["done", { summary: "Weekend complete", appliedCount: 3 }],
+  ], true);
+  await expect(canvas.getByText("Sunday", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Stop generating" })).toHaveCount(0);
+  await expect(scale).toHaveText(chosen);
+});
+
 test("keeps a manual illustration chosen while generation is still streaming", async ({ page }) => {
   await useLocalFixtures(page, true);
   await page.goto("/app");

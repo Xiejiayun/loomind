@@ -1,10 +1,10 @@
 import React, { useRef, useState } from "react";
 import { Map, Maximize, Minus, Plus, X } from "lucide-react";
 import { createRichText, createSheet, generateId, type MindmapLayoutResult } from "@loomind/core";
-import { computeFitCameraForBounds, resetZoomCentered, stepZoomCamera } from "../canvas/viewport-camera.js";
-import { PendingInlineEdit, useMindmapStore, useMindmapStoreApi } from "../context.js";
+import { PendingInlineEdit, useCanvasViewport, useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { isImeComposingEvent } from "./input-guards.js";
+import { useCanvasZoom } from "./use-canvas-zoom.js";
 
 interface SheetBarProps {
   viewportRef: React.RefObject<HTMLDivElement | null>;
@@ -14,11 +14,11 @@ interface SheetBarProps {
 }
 
 export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, viewportRef, readOnly }) => {
-  const storeApi = useMindmapStoreApi();
   const doc = useMindmapStore((s) => s.doc);
   const viewMode = useMindmapStore((s) => s.viewMode);
   const zoomPercent = useMindmapStore((s) => Math.round(s.camera.scale * 100));
-  const setCamera = useMindmapStore((s) => s.setCamera);
+  const zoom = useCanvasZoom(layout.bounds, viewportRef);
+  const { compactPreview } = useCanvasViewport();
   const zenMode = useMindmapStore((s) => s.zenMode);
   const minimapOpen = useMindmapStore((s) => s.minimapOpen);
   const setMinimapOpen = useMindmapStore((s) => s.setMinimapOpen);
@@ -79,31 +79,6 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
       child.title = createRichText(`${t.dock.subtopic} ${index + 1}`);
     });
     dispatch({ type: "sheet/add", sheet });
-  };
-
-  const getViewportDims = () => {
-    const rect = viewportRef.current?.getBoundingClientRect();
-    return {
-      vw: rect?.width || window.innerWidth,
-      vh: rect?.height || window.innerHeight,
-    };
-  };
-
-  const handleFitView = () => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const { width: vw, height: vh } = viewport.getBoundingClientRect();
-    setCamera(computeFitCameraForBounds(layout.bounds, vw, vh));
-  };
-
-  const handleStepZoom = (dir: "in" | "out") => {
-    const { vw, vh } = getViewportDims();
-    setCamera(stepZoomCamera(storeApi.getState().camera, dir, vw, vh));
-  };
-
-  const handleResetZoom = () => {
-    const { vw, vh } = getViewportDims();
-    setCamera(resetZoomCentered(storeApi.getState().camera, vw, vh, 1));
   };
 
   return (
@@ -231,7 +206,7 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
         <div className="flex items-center gap-1.5 max-sm:shrink-0 max-sm:gap-0">
           <button
             type="button"
-            onClick={() => handleStepZoom("out")}
+            onClick={() => zoom("out")}
             className={`rounded-md p-1.5 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
             title={t.sheetBar.zoomOut}
             aria-label={t.sheetBar.zoomOut}
@@ -240,7 +215,7 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
           </button>
           <button
             type="button"
-            onClick={handleResetZoom}
+            onClick={() => zoom("reset")}
             className="w-11 text-center font-mono text-[11.5px] hover:underline"
             title={t.sheetBar.resetZoom}
             aria-label={`${t.sheetBar.resetZoom} (${zoomPercent}%)`}
@@ -249,7 +224,7 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
           </button>
           <button
             type="button"
-            onClick={() => handleStepZoom("in")}
+            onClick={() => zoom("in")}
             className={`rounded-md p-1.5 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
             title={t.sheetBar.zoomIn}
             aria-label={t.sheetBar.zoomIn}
@@ -258,7 +233,7 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
           </button>
           <button
             type="button"
-            onClick={handleFitView}
+            onClick={() => zoom("fit")}
             className={`rounded-md p-1.5 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
             title={t.sheetBar.fitView}
             aria-label={t.sheetBar.fitView}
@@ -267,6 +242,7 @@ export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, v
           </button>
           <button
             type="button"
+            hidden={compactPreview}
             onClick={() => setMinimapOpen(!minimapOpen)}
             aria-pressed={minimapOpen}
             className={`rounded-md p-1.5 transition max-[360px]:hidden ${

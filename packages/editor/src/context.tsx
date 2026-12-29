@@ -1,9 +1,18 @@
-import { createContext, useContext, useLayoutEffect } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, type RefObject } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { MindmapStoreState } from "@loomind/core";
 
 export const MindmapStoreContext = createContext<StoreApi<MindmapStoreState> | null>(null);
 export const InlineEditWarningContext = createContext(false);
+export const CanvasViewportContext = createContext<{
+  compactPreview: boolean;
+  userMovedCameraRef: RefObject<boolean>;
+} | null>(null);
+
+export function useCanvasViewport() {
+  const localCameraRef = useRef(false);
+  return useContext(CanvasViewportContext) ?? { compactPreview: false, userMovedCameraRef: localCameraRef };
+}
 
 export function PendingInlineEdit() {
   const enabled = useContext(InlineEditWarningContext);
