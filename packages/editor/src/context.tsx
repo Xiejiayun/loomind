@@ -6,12 +6,13 @@ export const MindmapStoreContext = createContext<StoreApi<MindmapStoreState> | n
 export const InlineEditWarningContext = createContext(false);
 export const CanvasViewportContext = createContext<{
   compactPreview: boolean;
+  dockInset: number;
   userMovedCameraRef: RefObject<boolean>;
 } | null>(null);
 
 export function useCanvasViewport() {
   const localCameraRef = useRef(false);
-  return useContext(CanvasViewportContext) ?? { compactPreview: false, userMovedCameraRef: localCameraRef };
+  return useContext(CanvasViewportContext) ?? { compactPreview: false, dockInset: 0, userMovedCameraRef: localCameraRef };
 }
 
 export function PendingInlineEdit() {

@@ -15,6 +15,17 @@ import {
 } from "../src/canvas/viewport-camera.js";
 
 describe("viewport camera gestures", () => {
+  it("fits and centers the map in the height actually left above the dock", () => {
+    const bounds = { x: -340, y: -40, width: 680, height: 190 };
+    const height = 105;
+    const fit = computeFitCameraForBounds(bounds, 568, height);
+    const top = fit.y + bounds.y * fit.scale;
+    const bottom = top + bounds.height * fit.scale;
+    expect(top).toBeGreaterThan(0);
+    expect(bottom).toBeLessThan(height);
+    expect(top).toBeCloseTo(height - bottom);
+  });
+
   it("fits a wide illustrated map on a narrow screen without overriding an explicit scale floor", () => {
     const bounds = { x: -820, y: -225, width: 1640, height: 450 };
     const fitted = computeFitCameraForBounds(bounds, 320, 520);
