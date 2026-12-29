@@ -392,6 +392,8 @@ describe("Wave 3 Editor Craft helpers & Spatial Diff", () => {
       React.createElement(TopicQuickPill, {
         topic: a,
         layoutNode: layout.nodes.get("a")!,
+        spatialIndex: layout.spatialIndex,
+        dockInset: 0,
         camera: { x: 200, y: 200, scale: 1 },
         viewportSize: { width: 1000, height: 700 },
         isDark: false,

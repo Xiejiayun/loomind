@@ -7,7 +7,7 @@ import {
   MoreHorizontal,
   Sparkles,
 } from "lucide-react";
-import type { CameraState, LayoutNode, MindmapTopic } from "@loomind/core";
+import type { CameraState, LayoutNode, MindmapLayoutResult, MindmapTopic } from "@loomind/core";
 import type { NodeAiActionKind } from "@loomind/ai";
 import { useEditorI18n } from "../i18n.js";
 
@@ -21,9 +21,14 @@ const FLOATING_AI_ACTIONS: NodeAiActionKind[] = [
   "summarize",
 ];
 
+const PILL_HEIGHT = 46;
+const PILL_GAP = 6;
+
 export interface TopicQuickPillProps {
   topic: MindmapTopic;
   layoutNode: LayoutNode;
+  spatialIndex: MindmapLayoutResult["spatialIndex"];
+  dockInset: number;
   camera: CameraState;
   viewportSize: { width: number; height: number };
   isDark: boolean;
@@ -42,6 +47,8 @@ export interface TopicQuickPillProps {
 export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
   topic,
   layoutNode,
+  spatialIndex,
+  dockInset,
   camera,
   viewportSize,
   isDark,
@@ -70,12 +77,34 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
     return null;
   }
 
-  const placeBelow = topY < 58;
   const halfPillMargin = Math.min(116, Math.max(88, Math.floor((viewportSize.width - 16) / 2)));
   const clampedX = Math.max(halfPillMargin, Math.min(viewportSize.width - halfPillMargin, centerX));
-  const posY = placeBelow
-    ? Math.min(viewportSize.height - 64, bottomY + 12)
-    : Math.max(10, topY - 46);
+  const minX = (clampedX - halfPillMargin - camera.x) / camera.scale;
+  const maxX = (clampedX + halfPillMargin - camera.x) / camera.scale;
+  const maxTop = viewportSize.height - dockInset - PILL_HEIGHT - PILL_GAP;
+  const above = topY - PILL_HEIGHT - PILL_GAP;
+  const below = bottomY + PILL_GAP;
+
+  function clearTop(start: number, direction: "above" | "below") {
+    let top = start;
+    while (top >= PILL_GAP && top <= maxTop && Math.abs(top - start) <= 2 * PILL_HEIGHT) {
+      const hits = spatialIndex.search({
+        minX, maxX,
+        minY: (top - camera.y) / camera.scale,
+        maxY: (top + PILL_HEIGHT - camera.y) / camera.scale,
+      });
+      if (!hits.length) return top;
+      for (const hit of hits) {
+        top = direction === "above"
+          ? Math.min(top, hit.minY * camera.scale + camera.y - PILL_HEIGHT - PILL_GAP)
+          : Math.max(top, hit.maxY * camera.scale + camera.y + PILL_GAP);
+      }
+    }
+  }
+
+  const fallback = above >= PILL_GAP ? above : Math.min(below, viewportSize.height - PILL_HEIGHT - PILL_GAP);
+  const posY = clearTop(above, "above") ?? clearTop(below, "below") ?? Math.max(0, fallback);
+  const placeBelow = posY >= bottomY;
 
   const btnCls =
     "inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-9 max-md:px-2.5";

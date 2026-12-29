@@ -1,27 +1,8 @@
-import { expect, type Locator } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { cloudBrowser, test } from "./cloud-worker.js";
+import { expectTappableMap } from "./fixtures.js";
 
 test.use(cloudBrowser);
-
-async function expectTappableMap(canvas: Locator, expectedTopics: number) {
-  const root = canvas.getByRole("treeitem", { level: 1 });
-  await expect(root).toBeVisible();
-  await expect.poll(() => root.evaluate(topic => {
-    const box = topic.getBoundingClientRect();
-    const view = topic.closest('[role="application"]')!.getBoundingClientRect();
-    return Math.min(
-      box.left - Math.max(0, view.left), Math.min(innerWidth, view.right) - box.right,
-      box.top - Math.max(0, view.top), Math.min(innerHeight, view.bottom) - box.bottom,
-    );
-  })).toBeGreaterThanOrEqual(0);
-  await expect.poll(() => canvas.getByRole("treeitem").evaluateAll(topics => ({
-    count: topics.length,
-    blocked: topics.filter(topic => {
-      const box = topic.getBoundingClientRect();
-      return !topic.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-    }).map(topic => topic.getAttribute("aria-label")),
-  }))).toEqual({ count: expectedTopics, blocked: [] });
-}
 
 test("the sandbox half sheet leaves the map tappable after expanding and fitting", async ({ cloud, context }) => {
   const page = await cloud.openPage(context);
