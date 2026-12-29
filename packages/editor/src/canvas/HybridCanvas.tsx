@@ -1419,7 +1419,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   );
 
   const handleDoubleClickBlank = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest("[data-topic-id]")) return;
+    if (e.target !== e.currentTarget && e.target !== worldRef.current) return;
     const world = screenToWorld(e.clientX, e.clientY);
     const newId = generateId("flt", deletedSet);
     setInitialEditChar(undefined);
