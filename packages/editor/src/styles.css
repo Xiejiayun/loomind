@@ -278,6 +278,47 @@
   user-select: none;
 }
 
+.lm-canvas-stage:has(> .mindmap-canvas-viewport > [data-topic-quick-pill][data-docked]) {
+  --lm-dock-end: min(50% + 52px, 100% - 224px);
+
+  & [data-topic-quick-pill] {
+    left: calc(var(--lm-dock-end) + 8px);
+    bottom: 12px;
+    translate: none;
+  }
+
+  & > .lm-canvas-dock {
+    left: auto;
+    right: calc(100% - var(--lm-dock-end));
+    translate: none;
+    max-width: min(384px, var(--lm-dock-end) - 8px);
+  }
+
+  @media (min-width: 40rem) {
+    --lm-dock-end: min(50% + 52px, 100% - 244px);
+
+    & > .lm-canvas-dock {
+      bottom: 10px;
+      max-width: calc(var(--lm-dock-end) - 60px);
+      width: 320px;
+      height: 50px;
+      gap: 2px;
+      padding-inline: 4px;
+      border-radius: 16px;
+      & > div:empty, & > button > kbd { display: none; }
+      & > button {
+        flex: 1 0 auto;
+        flex-direction: column;
+        justify-content: center;
+        gap: 2px;
+        min-height: 44px;
+        padding: 0 2px;
+      }
+      & > button > svg { order: -1; }
+    }
+  }
+}
+
 .mindmap-world {
   /* Prevent mobile WebKit/Blink automatic font inflation during canvas scale transforms */
   -webkit-text-size-adjust: 100%;

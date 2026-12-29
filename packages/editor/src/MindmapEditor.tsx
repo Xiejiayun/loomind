@@ -108,6 +108,7 @@ const LazyOutlinerView: React.FC<OutlinerViewProps> = createRetryableLazy(
 );
 
 const COMPACT_EDITOR_BREAKPOINT_PX = 768;
+const CANVAS_DOCK_INSET = 76;
 const compactEditorQuery = "(width < 48rem)";
 
 function readCompactViewport(): boolean {
@@ -292,6 +293,7 @@ const MindmapEditorInner: React.FC<
   const viewMode = useMindmapStore((s) => s.viewMode);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
   const setCamera = useMindmapStore((s) => s.setCamera);
+  const multipleTopics = useMindmapStore((state) => state.selectedTopicIds.length > 1);
   const zenMode = useMindmapStore((s) => s.zenMode);
   const setZenMode = useMindmapStore((s) => s.setZenMode);
   const pitchMode = useMindmapStore((s) => s.pitchMode);
@@ -1203,7 +1205,8 @@ const MindmapEditorInner: React.FC<
   const showAiPanelVisible = aiPanelOpen && !formatCoversLeft;
   const previewCanvas = compactViewport && showAiPanelVisible && mobileAiSheetHeight === "half";
   const userMovedCameraRef = useRef(false);
-  const viewport = useMemo(() => ({ compactPreview: previewCanvas, userMovedCameraRef }), [previewCanvas]);
+  const dockInset = previewCanvas || zenMode || multipleTopics ? 0 : readOnly ? 24 : CANVAS_DOCK_INSET;
+  const viewport = useMemo(() => ({ compactPreview: previewCanvas, dockInset, userMovedCameraRef }), [previewCanvas, dockInset]);
   const keepAiPanelMounted = !handoffActive && (aiPanelOpen || (canOpenAiPanel && aiStreaming.active));
   const showOutlinePanel = showLeftSidebar && leftPanel === "outline";
   const showFormatPanel = !readOnly && viewMode === "canvas" && formatPanelOpen && !zenMode;
@@ -1319,7 +1322,7 @@ const MindmapEditorInner: React.FC<
           </aside>
         )}
 
-        <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div className="lm-canvas-stage relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {viewMode === "canvas" ? (
             <>
               <EditorErrorBoundary>

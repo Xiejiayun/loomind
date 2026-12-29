@@ -61,8 +61,6 @@ import {
   type TouchPinchSample,
 } from "./viewport-camera.js";
 
-const CANVAS_DOCK_INSET = 76;
-
 interface MarqueeState {
   startX: number;
   startY: number;
@@ -188,7 +186,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   const [widthPreview, setWidthPreview] = useState<{ topicId: string; width: number } | null>(null);
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const centeredSheetRef = useRef<{ layout: string; theme: string } | null>(null);
-  const { compactPreview, userMovedCameraRef } = useCanvasViewport();
+  const { compactPreview, dockInset, userMovedCameraRef } = useCanvasViewport();
   const pinchingRef = useRef(false);
   const pointerInteractingRef = useRef(false);
   const wheelTimerRef = useRef<number | undefined>(undefined);
@@ -305,7 +303,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   const selectedRelationshipId = useMindmapStore((s) => s.selectedRelationshipId);
   const selectedBoundaryId = useMindmapStore((s) => s.selectedBoundaryId);
   const editingTopicId = useMindmapStore((s) => s.editingTopicId);
-  const zenMode = useMindmapStore((s) => s.zenMode);
   const drillRootId = useMindmapStore((s) => s.drillRootId);
   const pitchMode = useMindmapStore((s) => s.pitchMode);
   const dispatch = useMindmapStore((s) => s.dispatch);
@@ -365,18 +362,12 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   const workspaceCanvas = palette.id === "workspace" && !!appearance && !theme.canvasColor;
 
   const computeFitCamera = useCallback(
-    (vw: number, vh: number) => {
-      // Reserve breathing room for the bottom floating CanvasDock so tall maps never clip beneath it.
-      const bottomDockInset = readOnly ? 24 : CANVAS_DOCK_INSET;
-      const usableH = compactPreview ? vh : Math.max(180, vh - bottomDockInset);
-      const fitted = computeFitCameraForBounds(layout.bounds, vw, usableH, {
-        pad: 88,
-        minScale: vw < 768 ? undefined : 0.35,
-        maxScale: workspaceCanvas ? 1 : 1.6,
-      });
-      return fitted;
-    },
-    [layout.bounds, workspaceCanvas, readOnly, compactPreview],
+    (width: number, height: number) => computeFitCameraForBounds(layout.bounds, width, height - dockInset, {
+      pad: 88,
+      minScale: width < 768 ? undefined : 0.35,
+      maxScale: workspaceCanvas ? 1 : 1.6,
+    }),
+    [layout.bounds, workspaceCanvas, dockInset],
   );
 
   const computeFitCameraRef = useRef(computeFitCamera);
@@ -436,7 +427,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
     if (!cameraReady) setCameraReady(true);
   }, [containerRef, layoutKey, themeGeometry, cameraReady, computeFitCamera, setCamera, applyTransformDom, userMovedCameraRef]);
 
-  const dockInset = compactPreview || zenMode || selectedTopicIds.length > 1 ? 0 : CANVAS_DOCK_INSET;
   useLayoutEffect(() => {
     if (!cameraReady || readOnly || !editingTopicId) return;
     const node = sceneRef.current.layout.nodes.get(editingTopicId);

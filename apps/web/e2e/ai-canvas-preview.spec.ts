@@ -73,6 +73,29 @@ test("workspace chat and the map share the screen across phone rotations and des
   await expect(draft).toHaveValue("Keep my draft");
 });
 
+test("short workspace canvases keep AI and all other actions reachable beside the dock", async ({ cloud, context }) => {
+  const page = await cloud.openPage(context, "landscape-author");
+  await page.goto(`${cloud.origin}/app`);
+  await page.getByRole("button", { name: "Create blank map", exact: true }).tap();
+  await expect(page.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
+  const canvas = page.getByRole("application");
+  const actions = canvas.getByRole("toolbar", { name: "More topic actions" }).getByRole("button");
+  const dock = page.getByRole("toolbar", { name: "Canvas quick actions" }).getByRole("button");
+  await expect(actions).toHaveCount(5);
+  await expect(dock).toHaveCount(3);
+  for (const width of [480, 640]) {
+    await page.setViewportSize({ width, height: 320 });
+    await expectTappableMap(canvas, 1);
+    for (const button of await actions.or(dock).all()) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+      await button.tap({ trial: true });
+    }
+    await canvas.getByRole("button", { name: "AI quick actions" }).tap();
+    await expect(page.getByRole("button", { name: "Expand", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+  }
+});
+
 test("a preview makes space for the map without losing minimap navigation", async ({ cloud, context }) => {
   const page = await cloud.openPage(context, "preview-navigator");
   await page.setViewportSize({ width: 390, height: 844 });

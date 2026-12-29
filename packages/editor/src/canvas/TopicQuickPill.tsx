@@ -23,6 +23,8 @@ const FLOATING_AI_ACTIONS: NodeAiActionKind[] = [
 
 const PILL_HEIGHT = 46;
 const PILL_GAP = 6;
+const MIN_SHARED_DOCK_WIDTH = 480;
+const MIN_FLOATING_HEIGHT = 200;
 
 export interface TopicQuickPillProps {
   topic: MindmapTopic;
@@ -102,9 +104,10 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
     }
   }
 
+  const docked = dockInset > 0 && viewportSize.width >= MIN_SHARED_DOCK_WIDTH && viewportSize.height - dockInset < MIN_FLOATING_HEIGHT;
   const fallback = above >= PILL_GAP ? above : Math.min(below, viewportSize.height - PILL_HEIGHT - PILL_GAP);
-  const posY = clearTop(above, "above") ?? clearTop(below, "below") ?? Math.max(0, fallback);
-  const placeBelow = posY >= bottomY;
+  const posY = docked ? undefined : clearTop(above, "above") ?? clearTop(below, "below") ?? Math.max(0, fallback);
+  const placeBelow = posY !== undefined && posY >= bottomY;
 
   const btnCls =
     "inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-9 max-md:px-2.5";
@@ -112,10 +115,11 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
   return (
     <div
       data-topic-quick-pill="true"
+      data-docked={docked || undefined}
       role="toolbar"
       aria-label={t.topic.quickMoreTitle}
       className="pointer-events-auto absolute z-30 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] px-2 py-1 text-[var(--lm-text-primary)] shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-xl"
-      style={{ left: clampedX, top: posY }}
+      style={docked ? undefined : { left: clampedX, top: posY }}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
