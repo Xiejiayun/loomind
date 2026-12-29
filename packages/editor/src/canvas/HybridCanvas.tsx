@@ -1850,6 +1850,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
         singleSelectedTopic &&
         singleSelectedNode && (
           <TopicQuickPill
+            key={singleSelectedTopic.id}
             topic={singleSelectedTopic}
             layoutNode={singleSelectedNode}
             spatialIndex={layout.spatialIndex}

@@ -61,6 +61,8 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
   onOpenMoreMenu,
 }) => {
   const { t } = useEditorI18n();
+  const pillRef = React.useRef<HTMLDivElement>(null);
+  const [taskAnchor, setTaskAnchor] = React.useState<{ camera: CameraState; centerX: number; halfWidth: number }>();
   if (viewportSize.width <= 0 || viewportSize.height <= 0) return null;
 
   const box = layoutNode.contentBox;
@@ -80,9 +82,13 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
   }
 
   const halfPillMargin = Math.min(116, Math.max(88, Math.floor((viewportSize.width - 16) / 2)));
-  const clampedX = Math.max(halfPillMargin, Math.min(viewportSize.width - halfPillMargin, centerX));
-  const minX = (clampedX - halfPillMargin - camera.x) / camera.scale;
-  const maxX = (clampedX + halfPillMargin - camera.x) / camera.scale;
+  const anchor = topic.task && taskAnchor?.camera === camera && Math.abs(taskAnchor.centerX - centerX) <= halfPillMargin
+    ? taskAnchor
+    : undefined;
+  const clampedX = Math.max(halfPillMargin, Math.min(viewportSize.width - halfPillMargin, anchor?.centerX ?? centerX));
+  const halfWidth = anchor?.halfWidth ?? halfPillMargin;
+  const minX = (clampedX - halfWidth - camera.x) / camera.scale;
+  const maxX = (clampedX + halfWidth - camera.x) / camera.scale;
   const maxTop = viewportSize.height - dockInset - PILL_HEIGHT - PILL_GAP;
   const above = topY - PILL_HEIGHT - PILL_GAP;
   const below = bottomY + PILL_GAP;
@@ -114,6 +120,7 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
 
   return (
     <div
+      ref={pillRef}
       data-topic-quick-pill="true"
       data-docked={docked || undefined}
       role="toolbar"
@@ -173,7 +180,12 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
 
       <button
         type="button"
-        onClick={() => onToggleTask(topic.id)}
+        onClick={() => {
+          if (!topic.task && pillRef.current) {
+            setTaskAnchor({ camera, centerX, halfWidth: pillRef.current.offsetWidth / 2 });
+          }
+          onToggleTask(topic.id);
+        }}
         title={t.topic.toggleTaskTitle}
         aria-label={t.topic.toggleTaskTitle}
         className={`${btnCls} ${topic.task ? "text-emerald-500" : ""}`}
