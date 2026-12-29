@@ -182,7 +182,7 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
         type="button"
         onClick={() => {
           if (!topic.task && pillRef.current) {
-            setTaskAnchor({ camera, centerX, halfWidth: pillRef.current.offsetWidth / 2 });
+            setTaskAnchor({ camera, centerX, halfWidth: pillRef.current.getBoundingClientRect().width / 2 });
           }
           onToggleTask(topic.id);
         }}

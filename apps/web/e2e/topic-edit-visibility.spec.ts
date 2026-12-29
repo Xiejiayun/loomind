@@ -1,19 +1,22 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
-import { useLocalFixtures } from "./fixtures.js";
+import { confirmImport, openBlankEditor, openFileDialog, useLocalFixtures } from "./fixtures.js";
 
-async function openMap(page: Page, structure: "mindmap" | "timeline" = "mindmap") {
-  await useLocalFixtures(page);
+function planDocument(structure: "mindmap" | "timeline") {
   const first = createTopic("first", "First");
   const branch = structure === "timeline"
     ? createTopic("phase", "Step 2", { children: [createTopic("step", "Step 1", { children: [first] })] })
     : first;
   const root = createTopic("root", "Plan", { children: [branch] });
-  const document = createDocument([createSheet("plan", "Plan", root, { structure })]);
+  return createDocument([createSheet("plan", "Plan", root, { structure })]);
+}
+
+async function openMap(page: Page, structure: "mindmap" | "timeline" = "mindmap") {
+  await useLocalFixtures(page);
   await page.addInitScript(doc => {
     const key = "loomind:sandbox-draft:v1";
     if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(doc));
-  }, document);
+  }, planDocument(structure));
   await page.goto("/sandbox");
   const canvas = page.getByRole("application");
   const dock = page.getByRole("toolbar", { name: "Canvas quick actions" });
@@ -52,32 +55,51 @@ test("double-clicking a topic action never inserts a floating topic", async ({ p
   await expect(field).toHaveCount(0);
 });
 
+async function completeTaskAtSamePoint(page: Page, count: number) {
+  const canvas = page.getByRole("application");
+  const first = canvas.locator('[data-topic-id="first"]');
+  await first.tap();
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  const toolbar = canvas.getByRole("toolbar", { name: "More topic actions" });
+  const toggle = toolbar.getByRole("button", { name: "Toggle task status" });
+  const bounds = (await toggle.boundingBox())!;
+  const tapTask = () => page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await tapTask();
+  await expect(first.getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
+  await tapTask();
+  await expect(canvas.getByRole("treeitem")).toHaveCount(count);
+  await expect(first.getByRole("checkbox")).toBeChecked();
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(canvas.locator(".ProseMirror[contenteditable=true]")).toHaveCount(0);
+  return first;
+}
+
 for (const { structure, width, height, count } of [
   { structure: "mindmap", width: 1024, height: 840, count: 2 },
   { structure: "timeline", width: 1440, height: 900, count: 4 },
 ] as const) {
   test(`two taps at the same point enable and complete a task in a ${structure}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    const { canvas, field } = await openMap(page, structure);
-    const first = canvas.locator('[data-topic-id="first"]');
-    await first.tap();
-    await expect(first).toHaveAttribute("aria-selected", "true");
-    const toolbar = canvas.getByRole("toolbar", { name: "More topic actions" });
-    const toggle = toolbar.getByRole("button", { name: "Toggle task status" });
-    const bounds = (await toggle.boundingBox())!;
-    const tapTask = () => page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-    await tapTask();
-    await expect(first.getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
-    await tapTask();
-    await expect(canvas.getByRole("treeitem")).toHaveCount(count);
-    await expect(first.getByRole("checkbox")).toBeChecked();
-    await expect(first).toHaveAttribute("aria-selected", "true");
-    await expect(field).toHaveCount(0);
+    const { canvas } = await openMap(page, structure);
+    const first = await completeTaskAtSamePoint(page, count);
     await page.reload();
     await expect(first.getByRole("checkbox")).toBeChecked();
     await expect(canvas.getByRole("treeitem")).toHaveCount(count);
   });
 }
+
+test("a workspace timeline keeps the task under the finger with AI actions visible", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openBlankEditor(page);
+  const dialog = await openFileDialog(page, "Import");
+  await dialog.locator("input[type=file]").setInputFiles({
+    name: "timeline.loomind.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(planDocument("timeline"))),
+  });
+  await confirmImport(dialog);
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("button", { name: "AI quick actions" })).toBeVisible();
+  await completeTaskAtSamePoint(page, 4);
+});
 
 test("editing a floating topic just above the dock keeps its text clear of the dock", async ({ page }) => {
   const { dock, field } = await openMap(page);
